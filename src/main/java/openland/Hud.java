@@ -9,6 +9,17 @@ final class Hud {
     static final int COLS = 4, ROWS = 1;
     private static final int TRUNK_COLS = 5, TRUNK_ROWS = 4, TRUNK_SLOT_OFFSET = 100;
 
+    // палитра в духе Death Rally: тёмный металл, ржавчина, предупреждающий оранжевый
+    private static final Color HUD_PANEL = new Color(25, 18, 14, 225);
+    private static final Color HUD_PANEL_LIGHT = new Color(39, 28, 22, 238);
+    private static final Color HUD_EDGE = new Color(190, 104, 46, 160);
+    private static final Color HUD_ACCENT = new Color(255, 172, 64);
+    private static final Color HUD_TEXT = new Color(245, 234, 214);
+    private static final Color HUD_DANGER = new Color(226, 74, 48);
+
+    private final java.util.HashMap<Integer, java.awt.image.BufferedImage> iconCache = new java.util.HashMap<>();
+    private final java.util.HashMap<Integer, Font> fontCache = new java.util.HashMap<>();
+
     private float ui = 1f;
     private int W, H;
 
@@ -143,11 +154,12 @@ final class Hud {
         g.drawLine(cx - s - 1, cy + 1, cx + s + 1, cy + 1);
         g.drawLine(cx + 1, cy - s - 1, cx + 1, cy + s + 1);
         Color crosshair = game.headshotMarkerTimer > 0f ? new Color(255, 218, 90)
-                : game.hitMarkerTimer > 0f ? new Color(255, 165, 90)
-                : game.targetItem != null ? new Color(255, 230, 90) : new Color(255, 255, 255, 220);
+                : game.hitMarkerTimer > 0f ? new Color(255, 130, 70)
+                : game.targetItem != null ? new Color(255, 190, 80) : new Color(255, 202, 112, 235);
         g.setColor(crosshair);
         g.drawLine(cx - s, cy, cx + s, cy);
         g.drawLine(cx, cy - s, cx, cy + s);
+        g.fillOval(cx - 1, cy - 1, 3, 3);
         if (game.headshotMarkerTimer > 0f) {
             g.setFont(font(14, true));
             drawCentered(g, "ПОПАДАНИЕ В ГОЛОВУ", cx, cy + Math.round(68 * ui),
@@ -168,8 +180,8 @@ final class Hud {
     private void drawStatusBars(Graphics2D g, Game game) {
         int x = Math.round(20 * ui), bw = Math.round(200 * ui), bh = Math.round(16 * ui);
         int y = H - Math.round(70 * ui);
-        bar(g, x, y, bw, bh, game.player.health / 100f, new Color(214, 64, 64), "Здоровье");
-        bar(g, x, y + Math.round(26 * ui), bw, bh, game.player.hunger / 100f, new Color(230, 150, 40), "Сытость");
+        bar(g, x, y, bw, bh, game.player.health / 100f, new Color(204, 56, 42), "Здоровье");
+        bar(g, x, y + Math.round(26 * ui), bw, bh, game.player.hunger / 100f, new Color(214, 138, 42), "Сытость");
     }
 
     private void bar(Graphics2D g, int x, int y, int w, int h, float frac, Color c, String label) {
@@ -196,7 +208,7 @@ final class Hud {
     }
 
     private void drawSlot(Graphics2D g, Game game, Inventory inventory, int index, Rectangle r, boolean selected) {
-        g.setColor(new Color(20, 22, 28, 190));
+        g.setColor(HUD_PANEL_LIGHT);
         g.fillRoundRect(r.x, r.y, r.width, r.height, 10, 10);
         ItemStack s = inventory.slots[index];
         boolean draggingThisSlot = game.dragFrom == index && (inventory == game.inventory
@@ -204,30 +216,257 @@ final class Hud {
                 : game.trunkOpen && game.dragFromTrunk);
         if (s != null && !draggingThisSlot) drawItemIcon(g, s, r);
         g.setStroke(new BasicStroke(selected ? 3f : 1.5f));
-        g.setColor(selected ? new Color(255, 210, 70) : new Color(255, 255, 255, 70));
+        g.setColor(selected ? HUD_ACCENT : new Color(214, 148, 92, 85));
         g.drawRoundRect(r.x, r.y, r.width, r.height, 10, 10);
     }
 
     private void drawItemIcon(Graphics2D g, ItemStack s, Rectangle r) {
-        int pad = Math.round(r.width * 0.2f);
-        int sz = r.width - pad * 2;
-        Color c = new Color(s.type.color);
-        g.setColor(c);
-        g.fillRoundRect(r.x + pad, r.y + pad, sz, sz, 8, 8);
-        g.setColor(c.darker().darker());
-        g.setStroke(new BasicStroke(2f));
-        g.drawRoundRect(r.x + pad, r.y + pad, sz, sz, 8, 8);
-        g.setFont(font(r.width * 0.34f / ui, true));
-        String letter = s.type.title.substring(0, 1);
-        FontMetrics fm = g.getFontMetrics();
-        g.setColor(isLight(c) ? new Color(30, 30, 30) : Color.WHITE);
-        g.drawString(letter, r.x + (r.width - fm.stringWidth(letter)) / 2, r.y + (r.height + fm.getAscent() - fm.getDescent()) / 2);
+        int pad = Math.round(r.width * 0.13f);
+        int size = Math.max(8, Math.round(r.width - pad * 2f));
+        int key = s.type.ordinal() * 10000 + size;
+        java.awt.image.BufferedImage icon = iconCache.get(key);
+        if (icon == null) {
+            icon = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            Graphics2D ig = icon.createGraphics();
+            ig.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            ig.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+            ig.scale(size / 100f, size / 100f);
+            drawIconArt(ig, s.type);
+            ig.dispose();
+            iconCache.put(key, icon);
+        }
+        g.drawImage(icon, r.x + pad, r.y + pad, null);
         if (s.count > 1) {
             g.setFont(font(13, true));
             String n = String.valueOf(s.count);
             FontMetrics f2 = g.getFontMetrics();
             drawShadow(g, n, r.x + r.width - f2.stringWidth(n) - 4, r.y + r.height - 4, Color.WHITE);
         }
+    }
+
+    /** Векторные иконки предметов вместо цветных квадратов с буквой. */
+    private void drawIconArt(Graphics2D g, ItemType type) {
+        // мягкая тень под предметом
+        g.setColor(new Color(0, 0, 0, 70));
+        g.fillOval(14, 74, 72, 18);
+        switch (type) {
+            case APPLE -> {
+                g.setPaint(new GradientPaint(30, 24, new Color(255, 110, 90), 72, 84, new Color(150, 22, 26)));
+                g.fillOval(22, 26, 56, 60);
+                g.setColor(new Color(255, 255, 255, 70));
+                g.fillOval(32, 35, 15, 20);
+                g.setColor(new Color(85, 54, 28));
+                g.setStroke(new BasicStroke(6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawLine(50, 28, 52, 12);
+                Graphics2D leaf = (Graphics2D) g.create();
+                leaf.rotate(-0.45, 56, 18);
+                leaf.setPaint(new GradientPaint(48, 10, new Color(112, 205, 82), 76, 22, new Color(42, 130, 52)));
+                leaf.fillOval(52, 8, 24, 14);
+                leaf.dispose();
+            }
+            case WOOD -> {
+                drawLog(g, 18, 28, 64, 24, new Color(196, 143, 81), new Color(112, 71, 37));
+                drawLog(g, 12, 52, 72, 27, new Color(160, 108, 57), new Color(82, 50, 24));
+            }
+            case STONE -> {
+                int[] xs = {20, 34, 62, 84, 88, 70, 42, 18};
+                int[] ys = {54, 30, 25, 42, 62, 82, 86, 72};
+                Path2D.Float rock = new Path2D.Float();
+                rock.moveTo(xs[0], ys[0]);
+                for (int i = 1; i < xs.length; i++) rock.lineTo(xs[i], ys[i]);
+                rock.closePath();
+                g.setPaint(new GradientPaint(28, 20, new Color(176, 182, 190), 76, 88, new Color(88, 94, 102)));
+                g.fill(rock);
+                g.setColor(new Color(255, 255, 255, 55));
+                g.fillOval(34, 36, 18, 12);
+                g.setColor(new Color(40, 44, 50, 80));
+                g.setStroke(new BasicStroke(3f));
+                g.drawLine(48, 58, 64, 74);
+                g.drawLine(64, 74, 80, 68);
+            }
+            case SCRAP -> {
+                Graphics2D piece = (Graphics2D) g.create();
+                piece.rotate(0.18, 50, 52);
+                piece.setPaint(new GradientPaint(18, 32, new Color(214, 222, 232), 80, 74, new Color(112, 122, 134)));
+                piece.fillRoundRect(16, 36, 68, 26, 6, 6);
+                piece.setColor(new Color(70, 78, 88));
+                piece.setStroke(new BasicStroke(3f));
+                piece.drawRoundRect(16, 36, 68, 26, 6, 6);
+                piece.setColor(new Color(238, 242, 247));
+                piece.fillOval(24, 44, 8, 8);
+                piece.fillOval(68, 44, 8, 8);
+                piece.dispose();
+                g.setPaint(new GradientPaint(24, 66, new Color(180, 190, 202), 76, 84, new Color(92, 102, 114)));
+                g.fillRoundRect(30, 68, 40, 16, 5, 5);
+            }
+            case MEDKIT -> {
+                g.setColor(new Color(45, 48, 54));
+                g.setStroke(new BasicStroke(7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawArc(38, 16, 24, 26, 180, 180);
+                g.setPaint(new GradientPaint(22, 28, new Color(255, 255, 252), 78, 86, new Color(198, 202, 198)));
+                g.fillRoundRect(18, 32, 64, 52, 12, 12);
+                g.setColor(new Color(186, 190, 188));
+                g.setStroke(new BasicStroke(3f));
+                g.drawRoundRect(18, 32, 64, 52, 12, 12);
+                g.setColor(new Color(218, 54, 48));
+                g.fillRoundRect(45, 40, 10, 36, 3, 3);
+                g.fillRoundRect(32, 53, 36, 10, 3, 3);
+            }
+            case FUEL -> {
+                g.setPaint(new GradientPaint(26, 26, new Color(255, 142, 40), 74, 86, new Color(186, 78, 12)));
+                g.fillRoundRect(22, 32, 56, 54, 9, 9);
+                g.setColor(new Color(70, 60, 50));
+                g.fillRoundRect(38, 17, 18, 14, 4, 4);
+                g.setStroke(new BasicStroke(6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawArc(52, 22, 22, 18, 200, 140);
+                g.setColor(new Color(100, 42, 10));
+                g.setStroke(new BasicStroke(4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawLine(34, 42, 66, 76);
+                g.drawLine(66, 42, 34, 76);
+                g.setColor(new Color(255, 229, 173));
+                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
+                g.drawString("F", 47, 62);
+            }
+            case METAL_DETECTOR -> {
+                g.setStroke(new BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(new Color(58, 67, 68));
+                g.drawLine(66, 34, 60, 66);
+                g.setPaint(new GradientPaint(24, 32, new Color(242, 205, 88), 72, 82, new Color(160, 117, 34)));
+                g.fillOval(34, 10, 46, 28);
+                g.setColor(new Color(40, 46, 48));
+                g.fillRoundRect(52, 18, 22, 26, 5, 5);
+                g.setColor(new Color(120, 220, 190));
+                g.fillOval(60, 24, 7, 7);
+                g.setColor(new Color(168, 185, 181));
+                g.setStroke(new BasicStroke(5f));
+                g.drawOval(14, 66, 42, 18);
+                g.setColor(new Color(58, 67, 68));
+                g.setStroke(new BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawLine(58, 66, 78, 88);
+            }
+            case OLD_COIN -> {
+                g.setPaint(new GradientPaint(28, 22, new Color(255, 236, 154), 72, 82, new Color(181, 121, 18)));
+                g.fillOval(22, 22, 58, 58);
+                g.setColor(new Color(112, 72, 10));
+                g.setStroke(new BasicStroke(4f));
+                g.drawOval(29, 29, 44, 44);
+                g.setPaint(new Color(255, 244, 190, 180));
+                g.fillOval(36, 34, 12, 12);
+                g.setColor(new Color(122, 80, 12));
+                g.fill(starShape(51, 51, 15, 7, 5));
+            }
+            case SILVER_RING -> {
+                g.setPaint(new GradientPaint(20, 20, new Color(248, 252, 255), 78, 84, new Color(124, 143, 158)));
+                g.setStroke(new BasicStroke(11f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawOval(26, 34, 46, 46);
+                g.setPaint(new GradientPaint(40, 14, new Color(160, 235, 255), 62, 36, new Color(52, 130, 195)));
+                int[] xs = {50, 60, 50, 40}, ys = {10, 24, 36, 24};
+                Path2D.Float gem = new Path2D.Float();
+                gem.moveTo(xs[0], ys[0]);
+                for (int i = 1; i < xs.length; i++) gem.lineTo(xs[i], ys[i]);
+                gem.closePath();
+                g.fill(gem);
+                g.setColor(new Color(232, 250, 255, 170));
+                g.fillOval(46, 18, 6, 6);
+            }
+            case ANCIENT_RELIC -> {
+                int[] xs = {50, 72, 66, 58, 42, 34, 28};
+                int[] ys = {10, 32, 56, 84, 84, 56, 32};
+                Path2D.Float crystal = new Path2D.Float();
+                crystal.moveTo(xs[0], ys[0]);
+                for (int i = 1; i < xs.length; i++) crystal.lineTo(xs[i], ys[i]);
+                crystal.closePath();
+                g.setPaint(new GradientPaint(32, 14, new Color(214, 175, 255), 74, 84, new Color(88, 44, 150)));
+                g.fill(crystal);
+                g.setColor(new Color(255, 255, 255, 60));
+                g.fillPolygon(new int[]{50, 44, 52}, new int[]{16, 42, 62}, 3);
+                g.setColor(new Color(229, 179, 62));
+                g.fillRoundRect(32, 50, 40, 8, 4, 4);
+                g.setColor(new Color(95, 168, 240));
+                g.fillOval(46, 50, 9, 9);
+            }
+            case SNEAKERS -> {
+                g.setPaint(new GradientPaint(16, 42, new Color(255, 255, 252), 80, 82, new Color(200, 205, 206)));
+                Path2D.Float shoe = new Path2D.Float();
+                shoe.moveTo(14, 70);
+                shoe.lineTo(18, 46);
+                shoe.quadTo(30, 42, 36, 52);
+                shoe.lineTo(52, 62);
+                shoe.quadTo(72, 62, 86, 72);
+                shoe.lineTo(86, 82);
+                shoe.lineTo(14, 82);
+                shoe.closePath();
+                g.fill(shoe);
+                g.setColor(new Color(48, 54, 60));
+                g.fillRoundRect(14, 78, 72, 9, 4, 4);
+                g.setColor(new Color(58, 166, 211));
+                g.setStroke(new BasicStroke(6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.drawLine(34, 56, 48, 68);
+                g.setColor(new Color(112, 118, 124));
+                g.setStroke(new BasicStroke(3f));
+                g.drawLine(36, 48, 46, 56);
+                g.drawLine(42, 44, 52, 52);
+                g.drawLine(48, 40, 58, 48);
+            }
+            case GOLD_INGOT -> {
+                g.setPaint(new GradientPaint(20, 30, new Color(255, 232, 128), 78, 84, new Color(181, 114, 10)));
+                Path2D.Float ingot = new Path2D.Float();
+                ingot.moveTo(22, 46);
+                ingot.lineTo(78, 46);
+                ingot.lineTo(88, 78);
+                ingot.lineTo(12, 78);
+                ingot.closePath();
+                g.fill(ingot);
+                g.setPaint(new GradientPaint(30, 26, new Color(255, 247, 185), 70, 48, new Color(220, 163, 36)));
+                g.fillPolygon(new int[]{32, 68, 78, 22}, new int[]{30, 30, 46, 46}, 4);
+                g.setColor(new Color(255, 255, 225, 160));
+                g.fillRoundRect(36, 34, 28, 5, 3, 3);
+                g.setColor(new Color(128, 78, 8));
+                g.setStroke(new BasicStroke(3f));
+                g.drawLine(26, 68, 74, 68);
+            }
+            default -> {
+                Color c = new Color(type.color);
+                g.setColor(c);
+                g.fillRoundRect(16, 16, 68, 68, 14, 14);
+                g.setColor(c.darker().darker());
+                g.setStroke(new BasicStroke(3f));
+                g.drawRoundRect(16, 16, 68, 68, 14, 14);
+                g.setFont(font(40, true));
+                String letter = type.title.substring(0, 1);
+                FontMetrics fm = g.getFontMetrics();
+                g.setColor(isLight(c) ? new Color(30, 30, 30) : Color.WHITE);
+                g.drawString(letter, (100 - fm.stringWidth(letter)) / 2f, 50f + (fm.getAscent() - fm.getDescent()) / 2f);
+            }
+        }
+    }
+
+    private void drawLog(Graphics2D g, int x, int y, int w, int h, Color light, Color dark) {
+        g.setPaint(new GradientPaint(x, y, light, x + w, y + h, dark));
+        g.fillRoundRect(x, y, w, h, h, h);
+        g.setColor(dark.darker());
+        g.setStroke(new BasicStroke(2.5f));
+        g.drawRoundRect(x, y, w, h, h, h);
+        g.setColor(new Color(226, 190, 139));
+        g.fillOval(x + w - h + 3, y + 3, h - 6, h - 6);
+        g.setColor(new Color(138, 93, 47));
+        g.setStroke(new BasicStroke(2f));
+        g.drawOval(x + w - h + 9, y + 8, h - 15, h - 15);
+        g.setColor(new Color(255, 255, 255, 40));
+        g.drawLine(x + 6, Math.round(y + h * 0.35f), Math.round(x + w - h * 0.6f), Math.round(y + h * 0.35f));
+    }
+
+    private Path2D starShape(float cx, float cy, float outer, float inner, int points) {
+        Path2D.Float path = new Path2D.Float();
+        for (int i = 0; i < points * 2; i++) {
+            double a = -Math.PI / 2 + i * Math.PI / points;
+            float r = i % 2 == 0 ? outer : inner;
+            float x = cx + (float) Math.cos(a) * r;
+            float y = cy + (float) Math.sin(a) * r;
+            if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+        }
+        path.closePath();
+        return path;
     }
 
     private static boolean isLight(Color c) {
@@ -280,10 +519,15 @@ final class Hud {
 
     private void drawWallet(Graphics2D g, Game game) {
         int x = W - Math.round(155 * ui), y = Math.round(48 * ui);
-        g.setColor(new Color(20, 34, 28, 190));
-        g.fillRoundRect(x, y, Math.round(135 * ui), Math.round(34 * ui), 10, 10);
+        g.setColor(HUD_PANEL);
+        g.fillRoundRect(x, y, Math.round(135 * ui), Math.round(34 * ui), 8, 8);
+        g.setColor(HUD_EDGE);
+        g.setStroke(new BasicStroke(1.5f));
+        g.drawRoundRect(x, y, Math.round(135 * ui), Math.round(34 * ui), 8, 8);
+        hazardStrip(g, x + Math.round(6 * ui), y + Math.round(3 * ui),
+                Math.round(123 * ui), Math.round(5 * ui));
         g.setFont(font(18, true));
-        drawCentered(g, "$" + game.cash, x + Math.round(67 * ui), y + Math.round(23 * ui), new Color(180, 240, 150));
+        drawCentered(g, "$" + game.cash, x + Math.round(67 * ui), y + Math.round(26 * ui), HUD_ACCENT);
     }
 
     private void drawDetector(Graphics2D g, Game game) {
@@ -327,13 +571,22 @@ final class Hud {
     }
 
     private void drawStore(Graphics2D g, Game game) {
-        g.setColor(new Color(10, 15, 20, 205));
+        g.setColor(new Color(8, 4, 3, 185));
         g.fillRect(0, 0, W, H);
         int cx = W / 2, top = H / 2 - Math.round(170 * ui);
-        g.setFont(font(30, true));
-        drawCentered(g, "МАГАЗИН НАХОДОК И ГАРАЖ", cx, top, Color.WHITE);
+        int px = cx - Math.round(395 * ui), py = top - Math.round(52 * ui);
+        int pw = Math.round(790 * ui), ph = Math.round(306 * ui);
+        g.setColor(HUD_PANEL_LIGHT);
+        g.fillRoundRect(px, py, pw, ph, 16, 16);
+        g.setColor(HUD_EDGE);
+        g.setStroke(new BasicStroke(2f * ui));
+        g.drawRoundRect(px, py, pw, ph, 16, 16);
+        hazardStrip(g, px + Math.round(22 * ui), py + Math.round(10 * ui),
+                pw - Math.round(44 * ui), Math.round(6 * ui));
+        g.setFont(fontItalic(32, true));
+        drawCentered(g, "МАГАЗИН НАХОДОК И ГАРАЖ", cx, top + Math.round(4 * ui), HUD_ACCENT);
         g.setFont(font(20, true));
-        drawCentered(g, "Баланс: $" + game.cash, cx, top + Math.round(42 * ui), new Color(180, 240, 150));
+        drawCentered(g, "Баланс: $" + game.cash, cx, top + Math.round(42 * ui), new Color(186, 232, 144));
 
         int sellCount = 0, sellTotal = 0;
         for (ItemStack stack : game.inventory.slots) {
@@ -344,40 +597,42 @@ final class Hud {
         }
         VehicleModel next = game.car.model.next();
         g.setFont(font(17, false));
-        drawCentered(g, "Ваша машина: " + game.car.model.title, cx, top + Math.round(86 * ui), Color.WHITE);
+        drawCentered(g, "Ваша машина: " + game.car.model.title, cx, top + Math.round(86 * ui), HUD_TEXT);
         drawCentered(g, "[1] Продать находки (" + sellCount + " шт.)  +$" + sellTotal,
-                cx, top + Math.round(124 * ui), new Color(255, 225, 145));
+                cx, top + Math.round(124 * ui), new Color(255, 214, 136));
         if (next == null) {
             drawCentered(g, "[2] Уже куплена лучшая машина", cx, top + Math.round(160 * ui), Color.LIGHT_GRAY);
         } else {
             int forestSpeed = Math.round(next.maxForward * next.forestSpeedFactor * 3.6f);
             drawCentered(g, "[2] Купить " + next.title + "  —  $" + next.price
                             + "  ·  лес до " + forestSpeed + " км/ч",
-                    cx, top + Math.round(160 * ui), Color.WHITE);
+                    cx, top + Math.round(160 * ui), HUD_TEXT);
         }
         drawCentered(g, "[3] Рулетка у магазина",
-                cx, top + Math.round(198 * ui), new Color(235, 190, 110));
+                cx, top + Math.round(198 * ui), new Color(236, 156, 86));
         g.setFont(font(14, false));
         drawCentered(g, "Находки продаются только здесь · E или Esc — закрыть",
-                cx, top + Math.round(232 * ui), new Color(220, 220, 225));
+                cx, top + Math.round(232 * ui), new Color(224, 206, 184));
     }
 
     private void drawRoulette(Graphics2D g, Game game) {
-        g.setColor(new Color(5, 10, 14, 220));
+        g.setColor(new Color(9, 5, 3, 195));
         g.fillRect(0, 0, W, H);
         int panelX = W / 2 - Math.round(470 * ui), panelY = H / 2 - Math.round(230 * ui);
         int panelW = Math.round(940 * ui), panelH = Math.round(460 * ui);
-        g.setColor(new Color(31, 39, 43, 245));
-        g.fillRoundRect(panelX, panelY, panelW, panelH, 22, 22);
-        g.setColor(new Color(218, 183, 103, 180));
+        g.setColor(HUD_PANEL_LIGHT);
+        g.fillRoundRect(panelX, panelY, panelW, panelH, 20, 20);
+        g.setColor(HUD_EDGE);
         g.setStroke(new BasicStroke(2f * ui));
-        g.drawRoundRect(panelX, panelY, panelW, panelH, 22, 22);
+        g.drawRoundRect(panelX, panelY, panelW, panelH, 20, 20);
+        hazardStrip(g, panelX + Math.round(26 * ui), panelY + Math.round(14 * ui),
+                panelW - Math.round(52 * ui), Math.round(6 * ui));
 
-        g.setFont(font(27, true));
-        drawCentered(g, "РУЛЕТКА У МАГАЗИНА", W / 2, panelY + Math.round(43 * ui), Color.WHITE);
+        g.setFont(fontItalic(28, true));
+        drawCentered(g, "РУЛЕТКА У МАГАЗИНА", W / 2, panelY + Math.round(48 * ui), HUD_ACCENT);
         g.setFont(font(15, false));
-        drawCentered(g, "Баланс: $" + game.cash, W / 2, panelY + Math.round(70 * ui),
-                new Color(180, 238, 155));
+        drawCentered(g, "Баланс: $" + game.cash, W / 2, panelY + Math.round(74 * ui),
+                new Color(186, 232, 144));
 
         g.setFont(font(15, true));
         drawShadow(g, "ПРЕДМЕТ ДЛЯ СТАВКИ", panelX + Math.round(30 * ui),
@@ -452,14 +707,14 @@ final class Hud {
         }
 
         Rectangle spin = rouletteSpinRect();
-        g.setColor(game.rouletteSpinning ? new Color(82, 88, 85) : new Color(194, 150, 66));
+        g.setColor(game.rouletteSpinning ? new Color(84, 70, 58) : new Color(198, 94, 36));
         g.fillRoundRect(spin.x, spin.y, spin.width, spin.height, 12, 12);
         g.setFont(font(16, true));
         drawCentered(g, game.rouletteSpinning ? "КРУТИТСЯ..." : "КРУТИТЬ",
                 spin.x + spin.width / 2, spin.y + spin.height / 2 + Math.round(6 * ui), Color.WHITE);
 
         Rectangle back = rouletteBackRect();
-        g.setColor(new Color(58, 65, 69));
+        g.setColor(new Color(56, 42, 34));
         g.fillRoundRect(back.x, back.y, back.width, back.height, 10, 10);
         g.setFont(font(13, false));
         drawCentered(g, "НАЗАД · E / Esc", back.x + back.width / 2,
@@ -546,7 +801,7 @@ final class Hud {
     private void drawDashboard(Graphics2D g, Game game) {
         // тёмная «торпеда» внизу экрана и руль, наклоняющийся вслед за поворотом колёс
         int dashH = Math.round(70 * ui);
-        GradientPaint gp = new GradientPaint(0, H - dashH, new Color(10, 10, 14, 0), 0, H, new Color(10, 10, 14, 200));
+        GradientPaint gp = new GradientPaint(0, H - dashH, new Color(16, 10, 7, 0), 0, H, new Color(16, 10, 7, 210));
         g.setPaint(gp);
         g.fillRect(0, H - dashH, W, dashH);
 
@@ -564,26 +819,29 @@ final class Hud {
     private void drawSpeedometer(Graphics2D g, Game game) {
         int r = Math.round(62 * ui);
         int cx = W - r - Math.round(34 * ui), cy = H - r - Math.round(40 * ui);
-        g.setColor(new Color(0, 0, 0, 160));
+        g.setColor(new Color(22, 15, 11, 205));
         g.fillOval(cx - r, cy - r, r * 2, r * 2);
+        g.setColor(HUD_EDGE);
+        g.setStroke(new BasicStroke(2f * ui));
+        g.drawOval(cx - r, cy - r, r * 2, r * 2);
         g.setStroke(new BasicStroke(5f * ui, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        g.setColor(new Color(255, 255, 255, 70));
+        g.setColor(new Color(222, 172, 118, 65));
         g.drawArc(cx - r + 8, cy - r + 8, (r - 8) * 2, (r - 8) * 2, 210, -240);
 
         float kmh = Math.abs(game.car.speed) * 3.6f;
         float frac = Math.min(1f, kmh / 130f);
-        g.setColor(frac > 0.8f ? new Color(255, 110, 70) : new Color(90, 210, 255));
+        g.setColor(frac > 0.8f ? HUD_DANGER : HUD_ACCENT);
         g.drawArc(cx - r + 8, cy - r + 8, (r - 8) * 2, (r - 8) * 2, 210, -Math.round(240 * frac));
 
         double a = Math.toRadians(210 - 240 * frac);
         g.setStroke(new BasicStroke(3f * ui, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        g.setColor(Color.WHITE);
+        g.setColor(new Color(255, 232, 190));
         g.drawLine(cx, cy, cx + (int) (Math.cos(a) * (r - 16)), cy - (int) (Math.sin(a) * (r - 16)));
 
         g.setFont(font(22, true));
-        drawCentered(g, String.valueOf(Math.round(kmh)), cx, cy + Math.round(30 * ui), Color.WHITE);
+        drawCentered(g, String.valueOf(Math.round(kmh)), cx, cy + Math.round(30 * ui), HUD_TEXT);
         g.setFont(font(11, false));
-        drawCentered(g, game.car.speed < -0.5f ? "R  км/ч" : "км/ч", cx, cy + Math.round(44 * ui), new Color(255, 255, 255, 170));
+        drawCentered(g, game.car.speed < -0.5f ? "R  км/ч" : "км/ч", cx, cy + Math.round(44 * ui), new Color(236, 208, 162));
 
         // топливо
         int bw = Math.round(r * 2), bh = Math.round(12 * ui);
@@ -591,7 +849,7 @@ final class Hud {
         float fuel = game.car.fuel / game.car.model.maxFuel;
         g.setColor(new Color(0, 0, 0, 160));
         g.fillRoundRect(bx - 2, by - 2, bw + 4, bh + 4, 8, 8);
-        g.setColor(fuel < 0.2f ? new Color(230, 70, 60) : new Color(120, 200, 90));
+        g.setColor(fuel < 0.2f ? HUD_DANGER : new Color(214, 142, 52));
         g.fillRoundRect(bx, by, Math.round(bw * fuel), bh, 6, 6);
         g.setFont(font(10, true));
         drawShadow(g, "Топливо " + Math.round(game.car.fuel), bx + 5, by + bh - 2, Color.WHITE);
@@ -605,21 +863,21 @@ final class Hud {
     // ------------------------------------------------------------------ инвентарь
 
     private void drawInventory(Graphics2D g, Game game, int mx, int my) {
-        g.setColor(new Color(0, 0, 0, 120));
+        g.setColor(new Color(8, 4, 3, 145));
         g.fillRect(0, 0, W, H);
 
         float slot = 64 * ui, gap = 8 * ui, title = 46 * ui;
         float pw = COLS * slot + (COLS + 1) * gap;
         float ph = ROWS * slot + (ROWS + 1) * gap + title + 40 * ui;
         int px = Math.round((W - pw) / 2f), py = Math.round((H - ph) / 2f);
-        g.setColor(new Color(28, 31, 40, 235));
+        g.setColor(HUD_PANEL_LIGHT);
         g.fillRoundRect(px, py, Math.round(pw), Math.round(ph), 18, 18);
-        g.setColor(new Color(255, 255, 255, 60));
+        g.setColor(HUD_EDGE);
         g.setStroke(new BasicStroke(2f));
         g.drawRoundRect(px, py, Math.round(pw), Math.round(ph), 18, 18);
 
-        g.setFont(font(22, true));
-        drawShadow(g, "Инвентарь", px + Math.round(18 * ui), py + Math.round(32 * ui), Color.WHITE);
+        g.setFont(fontItalic(22, true));
+        drawShadow(g, "Инвентарь", px + Math.round(18 * ui), py + Math.round(32 * ui), HUD_ACCENT);
 
         int hover = -1;
         for (int i = 0; i < game.inventory.slots.length; i++) {
@@ -631,7 +889,7 @@ final class Hud {
 
         g.setFont(font(12, false));
         drawShadow(g, "Металлоискатель — снаряжение [G]   Q — выбросить   I — закрыть",
-                px + Math.round(14 * ui), py + Math.round(ph) - Math.round(14 * ui), new Color(255, 255, 255, 190));
+                px + Math.round(14 * ui), py + Math.round(ph) - Math.round(14 * ui), new Color(232, 214, 190));
 
         // подсказка с названием
         if (hover >= 0 && game.inventory.slots[hover] != null && game.dragFrom < 0) {
@@ -669,21 +927,25 @@ final class Hud {
     }
 
     private void drawTrunk(Graphics2D g, Game game, int mx, int my) {
-        g.setColor(new Color(10, 15, 20, 205));
+        g.setColor(new Color(8, 4, 3, 190));
         g.fillRect(0, 0, W, H);
         int top = H / 2 - Math.round(150 * ui);
         int left = W / 2 - Math.round(325 * ui);
         int right = W / 2 + Math.round(5 * ui);
-        g.setColor(new Color(28, 31, 40, 240));
+        g.setColor(HUD_PANEL_LIGHT);
         g.fillRoundRect(left, top, Math.round(280 * ui), Math.round(166 * ui), 16, 16);
         g.fillRoundRect(right, top, Math.round(300 * ui), Math.round(300 * ui), 16, 16);
-        g.setFont(font(20, true));
-        drawShadow(g, "Рюкзак · 4 предмета", left + Math.round(14 * ui), top + Math.round(28 * ui), Color.WHITE);
-        drawShadow(g, "Багажник", right + Math.round(14 * ui), top + Math.round(28 * ui), Color.WHITE);
+        g.setColor(HUD_EDGE);
+        g.setStroke(new BasicStroke(1.5f));
+        g.drawRoundRect(left, top, Math.round(280 * ui), Math.round(166 * ui), 16, 16);
+        g.drawRoundRect(right, top, Math.round(300 * ui), Math.round(300 * ui), 16, 16);
+        g.setFont(fontItalic(20, true));
+        drawShadow(g, "Рюкзак · 4 предмета", left + Math.round(14 * ui), top + Math.round(28 * ui), HUD_ACCENT);
+        drawShadow(g, "Багажник", right + Math.round(14 * ui), top + Math.round(28 * ui), HUD_ACCENT);
         drawEquipmentSlot(g, game, left + Math.round(235 * ui), top + Math.round(7 * ui));
         g.setFont(font(12, false));
         drawShadow(g, game.inventory.totalUnits() + "/4 занято", left + Math.round(15 * ui),
-                top + Math.round(147 * ui), new Color(220, 220, 225));
+                top + Math.round(147 * ui), new Color(224, 208, 186));
 
         for (int i = 0; i < game.inventory.slots.length; i++) {
             Rectangle rect = storageBagSlotRect(i);
@@ -708,23 +970,28 @@ final class Hud {
 
     private void drawEquipmentSlot(Graphics2D g, Game game, int x, int y) {
         Rectangle rect = new Rectangle(x, y, Math.round(36 * ui), Math.round(36 * ui));
-        g.setColor(new Color(15, 18, 24, 220));
+        g.setColor(new Color(20, 14, 11, 225));
         g.fillRoundRect(rect.x, rect.y, rect.width, rect.height, 8, 8);
         if (game.inventory.equipment != null) drawItemIcon(g, game.inventory.equipment, rect);
-        g.setColor(new Color(255, 255, 255, 100));
+        g.setColor(new Color(214, 150, 92, 120));
         g.drawRoundRect(rect.x, rect.y, rect.width, rect.height, 8, 8);
     }
 
     // ------------------------------------------------------------------ пауза
 
     private void drawPause(Graphics2D g) {
-        g.setColor(new Color(0, 0, 0, 165));
+        g.setColor(new Color(9, 5, 3, 195));
         g.fillRect(0, 0, W, H);
         int cx = W / 2, y = H / 2 - Math.round(150 * ui);
-        g.setFont(font(54, true));
-        drawCentered(g, "OPENLAND", cx, y, new Color(255, 255, 255));
+        hazardStrip(g, cx - Math.round(270 * ui), y - Math.round(76 * ui),
+                Math.round(540 * ui), Math.round(9 * ui));
+        drawSkull(g, cx, y - Math.round(34 * ui), Math.round(43 * ui));
+        g.setFont(fontItalic(60, true));
+        drawCentered(g, "OPENLAND", cx, y + Math.round(42 * ui), HUD_ACCENT);
+        g.setFont(fontItalic(16, true));
+        drawCentered(g, "DEATH RALLY STYLE", cx, y + Math.round(68 * ui), HUD_DANGER);
         g.setFont(font(20, false));
-        drawCentered(g, "Кликните мышью, чтобы играть", cx, y + Math.round(44 * ui), new Color(255, 220, 110));
+        drawCentered(g, "Кликните мышью, чтобы играть", cx, y + Math.round(102 * ui), new Color(255, 214, 130));
 
         String[] lines = {
                 "W A S D — движение / газ, тормоз и руль в машине",
@@ -738,22 +1005,94 @@ final class Hud {
                 "Esc — пауза / закрыть инвентарь"
         };
         g.setFont(font(16, false));
-        int ly = y + Math.round(100 * ui);
+        int ly = y + Math.round(148 * ui);
         for (String l : lines) {
-            drawCentered(g, l, cx, ly, new Color(235, 235, 240));
+            drawCentered(g, l, cx, ly, new Color(238, 226, 208));
             ly += Math.round(28 * ui);
+        }
+        hazardStrip(g, cx - Math.round(270 * ui), y + Math.round(412 * ui),
+                Math.round(540 * ui), Math.round(5 * ui));
+    }
+
+    /** Простая векторная «афишная» эмблема-череп. */
+    private void drawSkull(Graphics2D g, int cx, int cy, int size) {
+        int s = size;
+        g.setColor(new Color(10, 6, 4, 210));
+        g.fillOval(cx - s / 2 + 3, cy - s / 2 + 4, s, s);
+        g.setColor(new Color(226, 204, 168));
+        g.fillOval(cx - s / 2, cy - s / 2, s, s);
+        g.fillRoundRect(cx - Math.round(s * 0.34f), cy - Math.round(s * 0.04f),
+                Math.round(s * 0.68f), Math.round(s * 0.62f), Math.round(s * 0.18f), Math.round(s * 0.18f));
+        g.setColor(new Color(26, 16, 12));
+        g.fillOval(cx - Math.round(s * 0.31f), cy - Math.round(s * 0.18f),
+                Math.round(s * 0.25f), Math.round(s * 0.23f));
+        g.fillOval(cx + Math.round(s * 0.06f), cy - Math.round(s * 0.18f),
+                Math.round(s * 0.25f), Math.round(s * 0.23f));
+        Path2D.Float nose = new Path2D.Float();
+        nose.moveTo(cx, cy + Math.round(s * 0.02f));
+        nose.lineTo(cx - Math.round(s * 0.09f), cy + Math.round(s * 0.20f));
+        nose.lineTo(cx + Math.round(s * 0.09f), cy + Math.round(s * 0.20f));
+        nose.closePath();
+        g.fill(nose);
+        g.setColor(new Color(226, 204, 168));
+        for (int i = -2; i <= 2; i++) {
+            g.fillRect(cx + Math.round(i * s * 0.12f) - Math.round(s * 0.035f),
+                    cy + Math.round(s * 0.26f), Math.round(s * 0.07f), Math.round(s * 0.18f));
         }
     }
 
     // ------------------------------------------------------------------ утилиты
 
     private Font font(float size, boolean bold) {
-        return new Font(Font.SANS_SERIF, bold ? Font.BOLD : Font.PLAIN, Math.round(size * ui));
+        int px = Math.max(1, Math.round(size * ui));
+        int style = bold ? Font.BOLD : Font.PLAIN;
+        int key = (px << 3) | style;
+        Font cached = fontCache.get(key);
+        if (cached == null) {
+            cached = new Font(Font.SANS_SERIF, style, px);
+            fontCache.put(key, cached);
+        }
+        return cached;
+    }
+
+    private Font fontItalic(float size, boolean bold) {
+        int px = Math.max(1, Math.round(size * ui));
+        int style = (bold ? Font.BOLD : Font.PLAIN) | Font.ITALIC;
+        int key = (px << 3) | style;
+        Font cached = fontCache.get(key);
+        if (cached == null) {
+            cached = new Font(Font.SANS_SERIF, style, px);
+            fontCache.put(key, cached);
+        }
+        return cached;
+    }
+
+    /** Предупреждающая полоса «аварийной разметки» в духе Death Rally. */
+    private void hazardStrip(Graphics2D g, int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        Shape old = g.getClip();
+        g.clipRect(x, y, w, h);
+        g.setColor(new Color(18, 13, 10));
+        g.fillRect(x, y, w, h);
+        g.setColor(new Color(214, 120, 34));
+        int step = Math.max(8, h * 2);
+        for (int sx = x - h * 2; sx < x + w + h * 2; sx += step) {
+            Path2D.Float stripe = new Path2D.Float();
+            stripe.moveTo(sx, y + h);
+            stripe.lineTo(sx + h, y);
+            stripe.lineTo(sx + h + step * 0.42f, y);
+            stripe.lineTo(sx + step * 0.42f, y + h);
+            stripe.closePath();
+            g.fill(stripe);
+        }
+        g.setClip(old);
     }
 
     private void drawShadow(Graphics2D g, String s, int x, int y, Color c) {
-        g.setColor(new Color(0, 0, 0, Math.min(200, c.getAlpha())));
-        g.drawString(s, x + 1, y + 1);
+        if (g.getFont().getSize() >= 15) {
+            g.setColor(new Color(0, 0, 0, Math.min(200, c.getAlpha())));
+            g.drawString(s, x + 1, y + 1);
+        }
         g.setColor(c);
         g.drawString(s, x, y);
     }

@@ -220,8 +220,8 @@ final class World {
         float density = forestDensity(c.cx, c.cz);
 
         Random plants = new Random(Noise.hash(c.cx, c.cz, seed * 31 + 19));
-        int[] grassColors = {0x397A38, 0x4B8D3D, 0x5D9A42, 0x6A9E47};
-        int[] flowerColors = {0xF2E4A1, 0xE7A8B5, 0xC6B3E8};
+        int[] grassColors = {0x3B4B22, 0x4C5828, 0x5E5C2A, 0x6B5E2E};
+        int[] flowerColors = {0xC9B46E, 0xA86A55, 0x84638A};
         for (int i = 0; i < 240; i++) {
             float x = x0 + plants.nextFloat() * CHUNK_SIZE;
             float z = z0 + plants.nextFloat() * CHUNK_SIZE;
@@ -268,7 +268,7 @@ final class World {
         }
 
         Random rocks = new Random(Noise.hash(c.cx, c.cz, seed * 31 + 29));
-        int[] rockColors = {0x666B70, 0x777B7E, 0x888987, 0x595F64};
+        int[] rockColors = {0x4A4642, 0x5A544E, 0x6C6054, 0x3E3A36};
         for (int i = 0; i < 12; i++) {
             float x = x0 + rocks.nextFloat() * CHUNK_SIZE;
             float z = z0 + rocks.nextFloat() * CHUNK_SIZE;

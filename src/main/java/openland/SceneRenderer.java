@@ -1,23 +1,28 @@
 package openland;
 
+import java.util.ArrayList;
+
 /** Рисует мир (рельеф, вода, деревья, предметы, машину) через Renderer. */
 final class SceneRenderer {
-    private static final float TERRAIN_RADIUS = 112f;
-    private static final float TREE_RADIUS = 100f;
-    private static final float ITEM_RADIUS = 70f;
-    private static final float GRASS_RADIUS = 42f;
-    private static final float MUD_RADIUS = 78f;
-    private static final float ROCK_RADIUS = 90f;
+    private static final float TERRAIN_RADIUS = 98f;
+    private static final float TREE_RADIUS = 88f;
+    private static final float ITEM_RADIUS = 64f;
+    private static final float GRASS_RADIUS = 34f;
+    private static final float MUD_RADIUS = 66f;
+    private static final float ROCK_RADIUS = 76f;
 
-    private static final int WATER_COLOR = 0x3D9AD0;
-    private static final int TRUNK = 0x6B4A2B;
-    private static final int[] CROWNS = {0x285F35, 0x367B3C, 0x4B8D43, 0x668D46};
+    private static final int WATER_COLOR = 0x1E5868;
+    private static final int TRUNK = 0x3F2B1B;
+    private static final int[] CROWNS = {0x1E3521, 0x294525, 0x38502A, 0x4A532D};
+    private static final int SHADOW_COLOR = 0x080B06;
 
     private final float[] rotScratch = new float[9];
     private final float[] wheelSteer = new float[9];
     private final float[] wheelSpin = new float[9];
     private final float[] wheelLocal = new float[9];
     private final float[] wheelRotation = new float[9];
+    private final float[] wheelSpoke = new float[9];
+    private final float[] wheelSpokeRot = new float[9];
     private final MeshModel minicabModel;
     private final MeshModel jeepModel;
     private final MeshModel musketModel;
@@ -30,25 +35,157 @@ final class SceneRenderer {
 
     void render(Game g, Renderer r) {
         r.begin(g.camX, g.camY, g.camZ, g.camYaw, g.camPitch);
-        drawWater(r, g.time);
+        drawSky(g, r);
+        drawWater(g.world, r, g.time);
         drawTerrain(g.world, r);
         drawRoads(g.world, r);
         drawMudPatches(g.world, r);
+        drawShadows(g, r);
+        drawSkidMarks(g, r);
         drawGrass(g.world, r, g.time);
         drawRocks(g.world, r);
         drawTrees(g.world, r);
         drawZombies(g.world, r);
         drawLeprechauns(g.leprechauns, r);
-        drawCombatEffects(g, r);
         drawItems(g, r);
-        drawMudParticles(g, r);
         drawShop(g.world, r);
         drawCar(g.car, r, true);
+        drawCombatEffects(g, r);
+        drawSmoke(g, r);
+        drawMudParticles(g, r);
         if (!g.player.inCar) drawHeldShotgun(g, r);
     }
 
-    private void drawWater(Renderer r, float time) {
-        float step = 8f, radius = 160f;
+    // ---------------------------------------------------------------- небо и свет
+
+    /** Солнце с ореолом и мягкие облака: рисуются первыми, до рельефа. */
+    private void drawSky(Game game, Renderer r) {
+        float dist = 720f;
+        float sx = r.camX + Renderer.SUN_X * dist;
+        float sy = r.camY + Renderer.SUN_Y * dist;
+        float sz = r.camZ + Renderer.SUN_Z * dist;
+        r.glow(sx, sy, sz, 190f, 0xFF4A18, 0.18f);
+        r.glow(sx, sy, sz, 90f, 0xFF8A2A, 0.30f);
+        r.glow(sx, sy, sz, 18f, 0xFFF0B4, 0.95f);
+
+        // Облака — светлые low-poly «шапки» в стиле остального мира.
+        r.fogEnabled = false;
+        r.lightingEnabled = false;
+        for (int cloud = 0; cloud < 8; cloud++) {
+            int h = Noise.hash(cloud, 5, 71);
+            float angle = (float) (Math.PI * 2.0) * (cloud + Noise.rand01(h) * 0.55f) / 8f;
+            float distance = 540f + Noise.rand01(Noise.hash(cloud, 9, 71)) * 240f;
+            float elevation = 0.15f + Noise.rand01(Noise.hash(cloud, 13, 71)) * 0.20f;
+            float cx = r.camX + (float) Math.sin(angle) * distance;
+            float cz = r.camZ + (float) Math.cos(angle) * distance;
+            float cy = r.camY + distance * (float) Math.tan(elevation) + 32f;
+            float tangentX = (float) Math.cos(angle), tangentZ = -(float) Math.sin(angle);
+            for (int puff = 0; puff < 5; puff++) {
+                int hp = Noise.hash(cloud * 17 + puff, 3, 131);
+                float along = (Noise.rand01(hp) * 2f - 1f) * 85f;
+                float side = (Noise.rand01(Noise.hash(cloud * 23 + puff, 7, 131)) * 2f - 1f) * 18f;
+                float lift = (Noise.rand01(Noise.hash(cloud * 29 + puff, 11, 131))) * 20f;
+                float radius = 18f + Noise.rand01(Noise.hash(cloud * 31 + puff, 17, 131)) * 24f;
+                float px = cx + tangentX * along + (float) Math.sin(angle) * side;
+                float pz = cz + tangentZ * along + (float) Math.cos(angle) * side;
+                int color = puff < 2 ? 0xCF9262 : 0xA46A48;
+                r.ellipsoid(px, cy + lift, pz, radius * 1.9f, radius * 0.52f, radius,
+                        color, 9, 4);
+            }
+        }
+        r.lightingEnabled = true;
+        r.fogEnabled = true;
+    }
+
+    /** Мягкие тени-пятна под машиной, деревьями, персонажами и предметами. */
+    private void drawShadows(Game g, Renderer r) {
+        World w = g.world;
+        drawBlobShadow(w, r, g.car.x, g.car.z,
+                g.car.model.halfWidth + 0.42f, 2.15f, g.car.yaw, 1.35f);
+
+        int cx0 = World.chunkOf(r.camX - 62f), cx1 = World.chunkOf(r.camX + 62f);
+        int cz0 = World.chunkOf(r.camZ - 62f), cz1 = World.chunkOf(r.camZ + 62f);
+        for (int cz = cz0; cz <= cz1; cz++) {
+            for (int cx = cx0; cx <= cx1; cx++) {
+                for (World.Tree t : w.chunk(cx, cz).trees) {
+                    if (!r.inView(t.x, t.z, 2.5f * t.scale, 58f)) continue;
+                    float radius = 1.45f * t.scale;
+                    drawBlobShadow(w, r, t.x - Renderer.SUN_X * 2.2f, t.z - Renderer.SUN_Z * 1.5f,
+                            radius, radius, 0f, 1.05f);
+                }
+                for (Zombie zombie : w.chunk(cx, cz).zombies) {
+                    if (!r.inView(zombie.x, zombie.z, 0.6f, 58f)) continue;
+                    drawBlobShadow(w, r, zombie.x, zombie.z, 0.42f, 0.42f, 0f, 0.9f);
+                }
+                for (WorldItem item : w.chunk(cx, cz).items) {
+                    if (!r.inView(item.x, item.z, 0.5f, 40f)) continue;
+                    drawBlobShadow(w, r, item.x, item.z, 0.32f, 0.32f, 0f, 0.55f);
+                }
+            }
+        }
+        for (Leprechaun leprechaun : g.leprechauns) {
+            if (!r.inView(leprechaun.x, leprechaun.z, 0.5f, 60f)) continue;
+            drawBlobShadow(w, r, leprechaun.x, leprechaun.z, 0.3f, 0.3f, 0f, 0.7f);
+        }
+    }
+
+    private void drawSkidMarks(Game g, Renderer r) {
+        World w = g.world;
+        for (Game.SkidMark mark : g.skidMarks) {
+            float dx = mark.x1 - mark.x0, dz = mark.z1 - mark.z0;
+            float len = (float) Math.hypot(dx, dz);
+            if (len < 0.005f) continue;
+            if (!r.inView((mark.x0 + mark.x1) * 0.5f, (mark.z0 + mark.z1) * 0.5f,
+                    mark.halfWidth + 0.5f, 80f)) continue;
+            float ox = -dz / len * mark.halfWidth, oz = dx / len * mark.halfWidth;
+            float lx0 = mark.x0 + ox, lz0 = mark.z0 + oz;
+            float rx0 = mark.x0 - ox, rz0 = mark.z0 - oz;
+            float lx1 = mark.x1 + ox, lz1 = mark.z1 + oz;
+            float rx1 = mark.x1 - ox, rz1 = mark.z1 - oz;
+            float ly0 = w.groundHeight(lx0, lz0) + 0.055f;
+            float ry0 = w.groundHeight(rx0, rz0) + 0.055f;
+            float ly1 = w.groundHeight(lx1, lz1) + 0.055f;
+            float ry1 = w.groundHeight(rx1, rz1) + 0.055f;
+            float fade = mark.life / mark.maxLife;
+            int alpha = Math.round((mark.onRoad ? 130f : 85f) * fade);
+            int color = mark.onRoad ? 0x0F1011 : 0x2C2A20;
+            r.triAlpha(lx0, ly0, lz0, rx0, ry0, rz0, rx1, ry1, rz1,
+                    color, 0, 1, 0, false, alpha, false);
+            r.triAlpha(lx0, ly0, lz0, rx1, ry1, rz1, lx1, ly1, lz1,
+                    color, 0, 1, 0, false, alpha, false);
+        }
+    }
+
+    private void drawBlobShadow(World w, Renderer r, float cx, float cz,
+                                float radiusX, float radiusZ, float yaw, float strength) {
+        final int sides = 9;
+        final float[] scales = {1f, 0.72f, 0.42f};
+        final float[] alphas = {0.10f, 0.14f, 0.18f};
+        float cs = (float) Math.cos(yaw), sn = (float) Math.sin(yaw);
+        float centerY = w.groundHeight(cx, cz) + 0.05f;
+        for (int ring = 0; ring < scales.length; ring++) {
+            float scale = scales[ring];
+            int alpha = Math.round(alphas[ring] * strength * 255f);
+            if (alpha <= 0) continue;
+            for (int i = 0; i < sides; i++) {
+                float a = (float) (Math.PI * 2.0 * i / sides);
+                float b = (float) (Math.PI * 2.0 * (i + 1) / sides);
+                float lx0 = (float) Math.cos(a) * radiusX * scale;
+                float lz0 = (float) Math.sin(a) * radiusZ * scale;
+                float lx1 = (float) Math.cos(b) * radiusX * scale;
+                float lz1 = (float) Math.sin(b) * radiusZ * scale;
+                float x0 = cx + lx0 * cs + lz0 * sn, z0 = cz - lx0 * sn + lz0 * cs;
+                float x1 = cx + lx1 * cs + lz1 * sn, z1 = cz - lx1 * sn + lz1 * cs;
+                float y0 = w.groundHeight(x0, z0) + 0.05f;
+                float y1 = w.groundHeight(x1, z1) + 0.05f;
+                r.triAlpha(cx, centerY, cz, x0, y0, z0, x1, y1, z1,
+                        SHADOW_COLOR, 0, 1, 0, false, alpha, false);
+            }
+        }
+    }
+
+    private void drawWater(World w, Renderer r, float time) {
+        float step = 8f, radius = 120f;
         int startX = (int) Math.floor((r.camX - radius) / step);
         int startZ = (int) Math.floor((r.camZ - radius) / step);
         int cells = (int) (radius * 2f / step);
@@ -56,6 +193,9 @@ final class SceneRenderer {
             float z0 = (startZ + iz) * step, z1 = z0 + step;
             for (int ix = 0; ix < cells; ix++) {
                 float x0 = (startX + ix) * step, x1 = x0 + step;
+                // вода под сушей не нужна: пропускаем клетки, где рельеф целиком выше уровня воды
+                if (w.groundHeight(x0, z0) > 0.12f && w.groundHeight(x1, z0) > 0.12f
+                        && w.groundHeight(x0, z1) > 0.12f && w.groundHeight(x1, z1) > 0.12f) continue;
                 float h00 = waterHeight(x0, z0, time), h10 = waterHeight(x1, z0, time);
                 float h01 = waterHeight(x0, z1, time), h11 = waterHeight(x1, z1, time);
                 int hash = Noise.hash(startX + ix, startZ + iz, 41);
@@ -94,26 +234,45 @@ final class SceneRenderer {
                         float slope = Math.max(Math.max(Math.abs(h10 - h00), Math.abs(h01 - h00)),
                                 Math.max(Math.abs(h11 - h10), Math.abs(h11 - h01))) / cell;
                         int hash = Noise.hash(cx * World.CHUNK_CELLS + lx, cz * World.CHUNK_CELLS + lz, 99);
-                        r.tri(x0, h00, z0, x1, h10, z0, x1, h11, z1, terrainColor(avg, slope, hash, false), 0, 1, 0, false);
-                        r.tri(x0, h00, z0, x1, h11, z1, x0, h01, z1, terrainColor(avg, slope, hash, true), 0, 1, 0, false);
+                        int color = terrainColor(avg, slope, hash, x0, z0);
+                        r.tri(x0, h00, z0, x1, h10, z0, x1, h11, z1, color, 0, 1, 0, false);
+                        r.tri(x0, h00, z0, x1, h11, z1, x0, h01, z1, color, 0, 1, 0, false);
                     }
                 }
             }
         }
     }
 
-    private static int terrainColor(float avg, float slope, int hash, boolean second) {
+    private static int terrainColor(float avg, float slope, int hash, float x, float z) {
         int base;
-        if (avg < 0.7f) base = 0xD9C98E;           // песок у воды
-        else if (avg > 26f) base = 0xF2F5F8;       // снег
-        else if (slope > 0.85f || avg > 18f) base = 0x80838A;   // скалы
-        else if (avg > 14f) base = 0x8FA96A;       // горная трава
-        else base = 0x65B34B;                      // трава
-        float j = 1f + (((hash & 255) / 255f) - 0.5f) * 0.20f + (second ? 0.035f : 0f);
-        int cr = Math.min(255, (int) (((base >> 16) & 255) * j));
-        int cg = Math.min(255, (int) (((base >> 8) & 255) * j));
-        int cb = Math.min(255, (int) ((base & 255) * j));
-        return (cr << 16) | (cg << 8) | cb;
+        float patch = Noise.fbm(x * 0.025f, z * 0.025f, 137, 2);
+        float detail = Noise.fbm(x * 0.14f, z * 0.14f, 211, 2);
+        if (avg < 0.7f) {
+            base = blendColor(0x8B7044, 0x72582F, detail * 0.6f);       // сухой песок у воды
+        } else if (avg > 25.5f) {
+            base = blendColor(0x9F9A8D, 0xC5BFB0, patch);               // грязный снег
+        } else if (slope > 0.88f || avg > 18.2f) {
+            base = blendColor(0x49433F, 0x665E56, detail);              // скалы
+        } else if (avg > 14.5f) {
+            base = blendColor(0x5C5737, 0x71673C, patch);               // горная сухая трава
+        } else {
+            base = blendColor(0x3C5029, 0x596A31, patch);               // жухлая трава
+            if (avg > 11.5f) {
+                base = blendColor(base, 0x6B663A, Math.min(1f, (avg - 11.5f) / 3.2f));
+            }
+        }
+        float j = 1f + (((hash & 255) / 255f) - 0.5f) * 0.05f;
+        return shade(base, j);
+    }
+
+    private static int blendColor(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+        int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+        int r = Math.round(ar + (br - ar) * t);
+        int g = Math.round(ag + (bg - ag) * t);
+        int bl = Math.round(ab + (bb - ab) * t);
+        return (r << 16) | (g << 8) | bl;
     }
 
     private void drawGrass(World w, Renderer r, float time) {
@@ -134,11 +293,11 @@ final class SceneRenderer {
         float phase = (Noise.hash((int) (tuft.x * 3f), (int) (tuft.z * 3f), 17) & 0x7fffffff)
                 / (float) Integer.MAX_VALUE * (float) (Math.PI * 2.0);
         float sway = (float) Math.sin(time * 1.7f + phase) * 0.07f * tuft.scale;
-        for (int blade = 0; blade < 3; blade++) {
-            float angle = phase + blade * 2.0944f;
+        for (int blade = 0; blade < 4; blade++) {
+            float angle = phase + blade * 1.5708f;
             float dx = (float) Math.cos(angle), dz = (float) Math.sin(angle);
             float px = -dz * 0.075f * tuft.scale, pz = dx * 0.075f * tuft.scale;
-            float height = (0.48f + blade * 0.13f) * tuft.scale;
+            float height = (0.42f + blade * 0.12f) * tuft.scale;
             float rootX = tuft.x + dx * blade * 0.025f;
             float rootZ = tuft.z + dz * blade * 0.025f;
             float tipX = rootX + dx * height * 0.17f + px * 0.7f + sway;
@@ -222,10 +381,10 @@ final class SceneRenderer {
                     float sx = x0 + dx * a, sz = z0 + dz * a;
                     float ex = x0 + dx * b, ez = z0 + dz * b;
                     if (!r.inView((sx + ex) * 0.5f, (sz + ez) * 0.5f, 6f, 300f)) continue;
-                    drawRoadRibbon(w, r, sx, sz, ex, ez, 4.5f, 0x927E61, 0.05f);
-                    drawRoadRibbon(w, r, sx, sz, ex, ez, 3.5f, 0x4B5054, 0.09f);
+                    drawRoadRibbon(w, r, sx, sz, ex, ez, 4.5f, 0x55432E, 0.05f);
+                    drawRoadRibbon(w, r, sx, sz, ex, ez, 3.5f, 0x292A2D, 0.09f);
                     if (route == 0 && step % 2 == 0) {
-                        drawRoadRibbon(w, r, sx, sz, ex, ez, 0.10f, 0xD5C58A, 0.12f);
+                        drawRoadRibbon(w, r, sx, sz, ex, ez, 0.10f, 0xE2A63A, 0.12f);
                     }
                 }
             }
@@ -299,10 +458,13 @@ final class SceneRenderer {
                     Mat.rotYaw(g.time * 1.4f + it.phase, rotScratch);
                     ItemType t = it.type;
                     drawItemModel(r, it, bob);
-                    // световой столб, чтобы предметы было видно издалека
+                    // мягкий световой маячок вместо грубого столба
                     float dx = it.x - r.camX, dz = it.z - r.camZ;
                     if (dx * dx + dz * dz > 64f) {
-                        r.box(Mat.IDENTITY, it.x, it.y, it.z, 0, 1.6f, 0, 0.035f, 1.6f, 0.035f, brighten(t.color));
+                        int beacon = brighten(t.color);
+                        r.glow(it.x, it.y + 0.35f, it.z, 0.42f, beacon, 0.22f);
+                        r.glow(it.x, it.y + 1.05f, it.z, 0.36f, beacon, 0.10f);
+                        r.glow(it.x, it.y + 1.85f, it.z, 0.28f, beacon, 0.05f);
                     }
                 }
             }
@@ -342,37 +504,28 @@ final class SceneRenderer {
 
     private void drawCombatEffects(Game game, Renderer r) {
         for (Game.ShotSmoke smoke : game.shotSmoke) {
-            if (!r.inView(smoke.x, smoke.z, smoke.size, 18f)) continue;
+            if (!r.inView(smoke.x, smoke.z, smoke.size + 0.2f, 20f)) continue;
             float fade = smoke.life / smoke.maxLife;
-            int color = fade > 0.55f ? 0x888987 : 0xB1AEA6;
-            r.ellipsoid(smoke.x, smoke.y, smoke.z, smoke.size, smoke.size * 0.82f,
-                    smoke.size, color, 7, 3);
+            r.softSprite(smoke.x, smoke.y, smoke.z, Math.max(0.06f, smoke.size * 1.9f),
+                    0xD7D8D3, 0.22f + 0.28f * fade);
         }
         for (Game.BulletTracer tracer : game.bulletTracers) {
-            if (!r.inView(tracer.x, tracer.z, 0.18f, 42f)) continue;
+            if (!r.inView(tracer.x, tracer.z, 0.3f, 44f)) continue;
             float yaw = (float) Math.atan2(tracer.vx, tracer.vz);
             float pitch = (float) Math.atan2(tracer.vy,
                     Math.hypot(tracer.vx, tracer.vz));
             Mat.rot(yaw, pitch, 0f, rotScratch);
             r.box(rotScratch, tracer.x, tracer.y, tracer.z, 0, 0, 0,
-                    0.055f, 0.05f, 0.23f, 0xFFFFB8);
-            r.ellipsoid(tracer.x - tracer.vx * 0.004f, tracer.y - tracer.vy * 0.004f,
-                    tracer.z - tracer.vz * 0.004f, 0.04f, 0.04f, 0.04f,
-                    0xFFB63F, 5, 2);
+                    0.045f, 0.035f, 0.20f, 0xFFFFC8);
+            r.glow(tracer.x, tracer.y, tracer.z, 0.11f, 0xFFC45C, 0.55f);
         }
         for (Game.CombatEffect effect : game.combatEffects) {
-            if (!r.inView(effect.x, effect.z, 1.3f, 38f)) continue;
+            if (!r.inView(effect.x, effect.z, 1.6f, 40f)) continue;
             float progress = 1f - effect.life / effect.maxLife;
-            float radius = 0.16f + progress * 0.48f;
-            r.ellipsoid(effect.x, effect.y, effect.z,
-                    radius, radius, radius, 0xFFE58A, 7, 3);
-            for (int i = 0; i < 4; i++) {
-                float angle = (float) (i * Math.PI * 0.5 + progress * 1.7);
-                float dx = (float) Math.cos(angle) * radius * 1.55f;
-                float dz = (float) Math.sin(angle) * radius * 1.55f;
-                r.ellipsoid(effect.x + dx, effect.y + (i % 2 == 0 ? radius : -radius),
-                        effect.z + dz, 0.07f, 0.07f, 0.07f, 0xFFF9D1, 5, 2);
-            }
+            float fade = 1f - progress;
+            float radius = 0.28f + progress * 0.62f;
+            r.glow(effect.x, effect.y, effect.z, radius * 1.65f, 0xFF9A32, 0.62f * fade);
+            r.glow(effect.x, effect.y, effect.z, radius * 0.8f, 0xFFF2B8, 0.9f * fade);
         }
     }
 
@@ -390,9 +543,10 @@ final class SceneRenderer {
                 - upY * Game.SHOTGUN_MUZZLE_DOWN;
         float z = game.camZ + forwardZ * centerForward
                 + rightZ * Game.SHOTGUN_MUZZLE_RIGHT - upZ * Game.SHOTGUN_MUZZLE_DOWN;
-        float weaponYaw = yaw + 0.35f;
-        float weaponPitch = pitch - 0.12f;
-        Mat.rot(weaponYaw, weaponPitch, 0.10f, rotScratch);
+        // ствол смотрит почти в центр прицела: небольшой доворот к перекрестию и лёгкий наклон
+        float weaponYaw = yaw - 0.05f;
+        float weaponPitch = pitch + 0.01f;
+        Mat.rot(weaponYaw, weaponPitch, -0.06f, rotScratch);
         musketModel.draw(r, x, y, z, rotScratch);
 
         if (game.shotgunFlashTimer > 0f) {
@@ -412,10 +566,10 @@ final class SceneRenderer {
                     - weaponUpY * Game.SHOTGUN_MUZZLE_DOWN;
             float flashZ = game.camZ + weaponForwardZ * flashDistance
                     + weaponRightZ * Game.SHOTGUN_MUZZLE_RIGHT - weaponUpZ * Game.SHOTGUN_MUZZLE_DOWN;
-            r.ellipsoid(flashX, flashY, flashZ, 0.14f, 0.12f, 0.22f, 0xFF8A28, 8, 4);
-            r.ellipsoid(flashX + forwardX * 0.02f, flashY + forwardY * 0.02f,
-                    flashZ + forwardZ * 0.02f, 0.075f, 0.075f, 0.14f,
-                    0xFFF2A0, 7, 3);
+            r.glow(flashX, flashY, flashZ, 0.38f, 0xFF8A28, 0.75f);
+            r.glow(flashX, flashY, flashZ, 0.17f, 0xFFF2A0, 0.95f);
+            r.glow(flashX + forwardX * 0.05f, flashY + forwardY * 0.05f,
+                    flashZ + forwardZ * 0.05f, 0.09f, 0xFFFFE9, 0.9f);
         }
     }
 
@@ -447,11 +601,30 @@ final class SceneRenderer {
 
     private void drawMudParticles(Game g, Renderer r) {
         for (Game.MudParticle particle : g.mudParticles) {
-            if (!r.inView(particle.x, particle.z, particle.size, 36f)) continue;
+            if (!r.inView(particle.x, particle.z, particle.size, 38f)) continue;
             float life = particle.life / particle.maxLife;
-            float size = particle.size * (0.55f + life * 0.45f);
-            r.ellipsoid(particle.x, particle.y, particle.z, size, size * 0.78f, size,
-                    particle.color, 6, 2);
+            float size = particle.size * (1.2f + (1f - life) * 0.9f);
+            r.softSprite(particle.x, particle.y, particle.z, size, particle.color, 0.8f * life);
+        }
+    }
+
+    /** Дым из-под колёс, пыль и выхлоп: сортируем по глубине для мягкого смешивания. */
+    private void drawSmoke(Game g, Renderer r) {
+        if (g.smokeParticles.isEmpty()) return;
+        ArrayList<Game.SmokeParticle> sorted = new ArrayList<>(g.smokeParticles);
+        sorted.sort((a, b) -> {
+            float da = (a.x - r.camX) * (a.x - r.camX) + (a.z - r.camZ) * (a.z - r.camZ);
+            float db = (b.x - r.camX) * (b.x - r.camX) + (b.z - r.camZ) * (b.z - r.camZ);
+            return Float.compare(db, da);
+        });
+        for (Game.SmokeParticle p : sorted) {
+            float fade = p.life / p.maxLife;
+            float grow = 1f - fade;
+            float size = p.size0 + (p.size1 - p.size0) * (float) Math.sqrt(grow);
+            float alpha = p.alpha0 * fade;
+            if (alpha <= 0.005f) continue;
+            if (!r.inView(p.x, p.z, size, 95f)) continue;
+            r.softSprite(p.x, p.y, p.z, size, p.color, alpha);
         }
     }
 
@@ -612,6 +785,8 @@ final class SceneRenderer {
                     drawWheel(car, r, sx, sz);
                 }
             }
+            drawCarTurret(car, r);
+            drawCarLights(car, r, car.model.frontAxleZ + 0.42f, 0.70f);
             return;
         }
         boolean priora = false;
@@ -656,7 +831,48 @@ final class SceneRenderer {
         }
         r.box(R, x, y, z, 0, 0.60f, 2.13f, 0.82f, 0.11f, 0.07f, 0x70777A);
         r.box(R, x, y, z, 0, 0.60f, -2.13f, 0.82f, 0.11f, 0.07f, 0x70777A);
+        drawCarTurret(car, r);
+        drawCarLights(car, r, 2.02f, 0.83f);
         if (priora) drawPrioraTrim(car, r);
+    }
+
+    /** Кустарная турель на крыше — визуальный привет Death Rally. */
+    private void drawCarTurret(Car car, Renderer r) {
+        float[] R = car.R;
+        float roofY = car.model == VehicleModel.MINICAB ? 1.68f
+                : car.model == VehicleModel.JEEP ? 1.73f : 2.17f;
+        float z = car.model == VehicleModel.MINICAB ? 0.38f : -0.12f;
+        int steel = 0x3A3B3D;
+        int dark = 0x1C1C1E;
+        int rust = 0x7A3E20;
+        r.box(R, car.x, car.y, car.z, 0, roofY + 0.04f, z, 0.36f, 0.07f, 0.42f, rust);
+        r.box(R, car.x, car.y, car.z, 0, roofY + 0.13f, z, 0.25f, 0.12f, 0.28f, dark);
+        r.box(R, car.x, car.y, car.z, 0, roofY + 0.27f, z + 0.02f, 0.19f, 0.11f, 0.24f, steel);
+        r.box(R, car.x, car.y, car.z, -0.11f, roofY + 0.27f, z + 0.72f,
+                0.045f, 0.055f, 0.68f, 0x2C2D30);
+        r.box(R, car.x, car.y, car.z, 0.11f, roofY + 0.27f, z + 0.72f,
+                0.045f, 0.055f, 0.68f, 0x2D2E31);
+        r.box(R, car.x, car.y, car.z, 0, roofY + 0.40f, z + 0.18f,
+                0.27f, 0.05f, 0.10f, 0x55585B);
+        r.box(R, car.x, car.y, car.z, 0, roofY + 0.50f, z - 0.06f,
+                0.06f, 0.06f, 0.06f, 0xE03C28);
+    }
+
+    /** Тёплое свечение фар и красные габариты для сумеречной атмосферы. */
+    private void drawCarLights(Car car, Renderer r, float frontZ, float lightY) {
+        float[] R = car.R;
+        for (int side = -1; side <= 1; side += 2) {
+            float hx = side * 0.58f;
+            float hwX = car.x + R[0] * hx + R[1] * lightY + R[2] * frontZ;
+            float hwY = car.y + R[3] * hx + R[4] * lightY + R[5] * frontZ;
+            float hwZ = car.z + R[6] * hx + R[7] * lightY + R[8] * frontZ;
+            r.glow(hwX, hwY, hwZ, 0.30f, 0xFFD68A, 0.26f);
+            float tz = car.model.rearAxleZ - 0.55f;
+            float twX = car.x + R[0] * hx + R[1] * lightY + R[2] * tz;
+            float twY = car.y + R[3] * hx + R[4] * lightY + R[5] * tz;
+            float twZ = car.z + R[6] * hx + R[7] * lightY + R[8] * tz;
+            r.glow(twX, twY, twZ, 0.20f, 0xFF3A22, 0.30f);
+        }
     }
 
     private void drawPrioraWindows(Car car, Renderer r) {
@@ -736,16 +952,27 @@ final class SceneRenderer {
         Mat.mul(wheelSteer, wheelSpin, wheelLocal);
         Mat.mul(car.R, wheelLocal, wheelRotation);
 
-        float radius = car.model.wheelRadius;
-        float localX = side * (car.model.halfWidth + 0.08f);
-        float wx = car.wx(localX, radius, axle * 1.3f);
-        float wy = car.wy(localX, radius, axle * 1.3f);
-        float wz = car.wz(localX, radius, axle * 1.3f);
-        r.cylinderX(wheelRotation, wx, wy, wz, 0.16f, radius, 12, 0x171719);
-        r.cylinderX(wheelRotation, wx, wy, wz, 0.17f, radius * 0.62f, 10, 0x8B949B);
-        r.box(wheelRotation, wx, wy, wz, 0, 0, 0, 0.175f, 0.025f, radius * 0.52f, 0xC6CDD1);
-        r.box(wheelRotation, wx, wy, wz, 0, 0, 0, 0.175f, radius * 0.52f, 0.025f, 0xC6CDD1);
-        r.cylinderX(wheelRotation, wx, wy, wz, 0.18f, 0.075f, 10, 0xD4D7DA);
+        float radius = car.model.visualWheelRadius;
+        float halfWidth = car.model.visualWheelWidth;
+        float localX = side * car.model.wheelTrackX;
+        float localZ = axle > 0 ? car.model.frontAxleZ : car.model.rearAxleZ;
+        float wx = car.wx(localX, radius, localZ);
+        float wy = car.wy(localX, radius, localZ);
+        float wz = car.wz(localX, radius, localZ);
+
+        // шина
+        r.cylinderX(wheelRotation, wx, wy, wz, halfWidth, radius, 16, 0x121314);
+        // диск (снаружи шины, иначе его закроет торец покрышки)
+        r.cylinderX(wheelRotation, wx, wy, wz, halfWidth * 1.025f, radius * 0.61f, 12, 0x3D4347);
+        for (int spoke = 0; spoke < 4; spoke++) {
+            float a = (float) (Math.PI * 2.0 * spoke / 4.0);
+            Mat.rot(0f, a, 0f, wheelSpokeRot);
+            Mat.mul(wheelRotation, wheelSpokeRot, wheelSpoke);
+            r.box(wheelSpoke, wx, wy, wz, 0, 0, 0,
+                    halfWidth * 0.56f, radius * 0.065f, radius * 0.55f, 0xCDD3D7);
+        }
+        // ступица
+        r.cylinderX(wheelRotation, wx, wy, wz, halfWidth * 1.06f, radius * 0.20f, 10, 0xDDE1E4);
     }
 
     private static int shade(int color, float factor) {

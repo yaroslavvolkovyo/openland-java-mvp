@@ -7,11 +7,15 @@ final class Car {
     float x, y, z;
     float yaw, pitch, roll;
     float speed;          // м/с, >0 — вперёд
+    float lateralSpeed;   // боковая скорость (занос), м/с
+    float drift;          // 0..1 — сила заноса для дыма и эффектов
     float steer;          // угол руля, рад, >0 — вправо
     float wheelRotation;
     float fuel;
     float impact;         // скорость последнего удара (сбрасывается игрой)
     boolean engineOn;
+    boolean handbrake;
+    float worldVx, worldVz;   // полная скорость в мировых координатах
     VehicleModel model;
     final Inventory trunk = new Inventory(20);
     final float[] R = new float[9];
@@ -31,6 +35,10 @@ final class Car {
     void upgradeTo(VehicleModel nextModel) {
         model = nextModel;
         speed = 0;
+        lateralSpeed = 0;
+        drift = 0;
+        worldVx = 0;
+        worldVz = 0;
         steer = 0;
         fuel = model.maxFuel;
     }
@@ -89,7 +97,7 @@ final class Car {
         return w.groundHeight(fx, fz) - y > 1.3f;
     }
 
-    void update(float dt, float throttle, float steerIn, boolean handbrake, boolean driven, World w) {
+    void update(float dt, float throttle, float steerIn, boolean handbrakeIn, boolean driven, World w) {
         boolean hasFuel = fuel > 0f;
         engineOn = driven && hasFuel;
         boolean onRoad = World.nearRoad(x, z, 4.7f);
@@ -99,56 +107,93 @@ final class Car {
         float maxForward = model.maxForward * surfaceFactor;
         float maxReverse = model.maxReverse * surfaceFactor;
 
+        float sy = (float) Math.sin(yaw), cy = (float) Math.cos(yaw);
+        float fwd = worldVx * sy + worldVz * cy;
+        float side = worldVx * cy - worldVz * sy;
+
         if (driven) {
             if (throttle > 0.01f) {
-                if (speed < -0.5f) speed += 24f * dt;
-                else if (hasFuel && speed < maxForward) speed += model.acceleration * throttle * dt
-                        * Math.max(0.05f, 1f - speed / maxForward);
+                if (fwd < -0.5f) fwd += 24f * dt;
+                else if (hasFuel && fwd < maxForward) fwd += model.acceleration * throttle * dt
+                        * Math.max(0.05f, 1f - fwd / maxForward);
             } else if (throttle < -0.01f) {
-                if (speed > 0.5f) speed -= 24f * dt;
-                else if (hasFuel && speed > -maxReverse) {
-                    speed -= 8f * dt * Math.max(0.05f, 1f + speed / maxReverse);
+                if (fwd > 0.5f) fwd -= 24f * dt;
+                else if (hasFuel && fwd > -maxReverse) {
+                    fwd -= 8f * dt * Math.max(0.05f, 1f + fwd / maxReverse);
                 }
             }
-            if (handbrake) speed -= Math.signum(speed) * Math.min(Math.abs(speed), 28f * dt);
+            if (handbrakeIn) {
+                // задние колёса блокируются: машина не встаёт колом, а уходит в скольжение
+                fwd -= Math.signum(fwd) * Math.min(Math.abs(fwd), 6.5f * dt);
+            }
         } else {
-            speed -= Math.signum(speed) * Math.min(Math.abs(speed), 30f * dt);
+            fwd -= Math.signum(fwd) * Math.min(Math.abs(fwd), 30f * dt);
             steerIn = 0f;
         }
+        this.handbrake = driven && handbrakeIn && (Math.abs(fwd) > 1.2f || Math.abs(steer) > 0.08f);
 
-        speed -= speed * 0.12f * dt;
+        fwd -= fwd * 0.12f * dt;
         float rolling = 1.5f * dt;
-        if (Math.abs(speed) < rolling) speed = 0f;
-        else speed -= Math.signum(speed) * rolling;
+        if (Math.abs(fwd) < rolling) fwd = 0f;
+        else fwd -= Math.signum(fwd) * rolling;
 
         // уклон: в гору тормозит, с горы разгоняет
-        float sy = (float) Math.sin(yaw), cy = (float) Math.cos(yaw);
         float hF = w.groundHeight(x + sy * 1.3f, z + cy * 1.3f);
         float hB = w.groundHeight(x - sy * 1.3f, z - cy * 1.3f);
-        speed -= 9.8f * 0.7f * ((hF - hB) / WHEELBASE) * dt;
-        float speedLimit = speed < 0f ? maxReverse : maxForward;
-        if (Math.abs(speed) > speedLimit) {
+        fwd -= 9.8f * 0.7f * ((hF - hB) / WHEELBASE) * dt;
+        float speedLimit = fwd < 0f ? maxReverse : maxForward;
+        if (Math.abs(fwd) > speedLimit) {
             float deceleration = (inForest ? 18f : 8f) * dt;
-            speed = Math.signum(speed) * Math.max(speedLimit, Math.abs(speed) - deceleration);
+            fwd = Math.signum(fwd) * Math.max(speedLimit, Math.abs(fwd) - deceleration);
         }
 
-        float maxSteer = 0.55f / (1f + Math.abs(speed) * 0.07f);
-        steer += (steerIn * maxSteer - steer) * Math.min(1f, dt * 7f);
-        yaw += speed * (float) Math.tan(steer) / WHEELBASE * dt;
+        // скорость в мире пока «отстаёт» от нового направления — это и есть занос
+        worldVx = sy * fwd + cy * side;
+        worldVz = cy * fwd - sy * side;
 
-        float ox = x, oz = z;
+        float maxSteer = 0.55f / (1f + Math.abs(fwd) * 0.07f);
+        steer += (steerIn * maxSteer - steer) * Math.min(1f, dt * 7f);
+        float turnGain = handbrakeIn ? 1.45f : 1f;
+        yaw += fwd * (float) Math.tan(steer) / WHEELBASE * dt * turnGain;
+
         sy = (float) Math.sin(yaw);
         cy = (float) Math.cos(yaw);
-        x += sy * speed * dt;
-        z += cy * speed * dt;
+        float newFwd = worldVx * sy + worldVz * cy;
+        float newSide = worldVx * cy - worldVz * sy;
+
+        // нормальные шины держат траекторию, ручник отпускает заднюю ось
+        float grip = handbrakeIn ? 3.2f : 26f;
+        newSide *= Math.max(0f, 1f - grip * dt);
+        // боковое трение немного съедает скорость
+        newFwd -= Math.abs(newSide) * 0.16f * dt;
+
+        worldVx = sy * newFwd + cy * newSide;
+        worldVz = cy * newFwd - sy * newSide;
+        speed = newFwd;
+        lateralSpeed = newSide;
+        float driftTarget = Math.max(0f, Math.min(1f, (Math.abs(newSide) - 0.8f) / 4.2f));
+        if (handbrakeIn) driftTarget = Math.max(driftTarget, Math.min(1f, Math.abs(fwd) / 14f) * 0.55f);
+        drift += (driftTarget - drift) * Math.min(1f, dt * 7f);
+
+        float ox = x, oz = z;
+        x += worldVx * dt;
+        z += worldVz * dt;
         if (blocked(w)) {
             x = ox;
             z = oz;
-            if (Math.abs(speed) > 1.5f) impact = Math.abs(speed);
-            speed = -speed * 0.3f;
+            float impactSpeed = (float) Math.hypot(worldVx, worldVz);
+            if (impactSpeed > 1.5f) impact = impactSpeed;
+            worldVx = -worldVx * 0.3f;
+            worldVz = -worldVz * 0.3f;
+            sy = (float) Math.sin(yaw);
+            cy = (float) Math.cos(yaw);
+            speed = worldVx * sy + worldVz * cy;
+            lateralSpeed = worldVx * cy - worldVz * sy;
+            drift *= 0.4f;
         }
         float distance = (x - ox) * sy + (z - oz) * cy;
-        wheelRotation = (wheelRotation + distance / 0.35f) % ((float) (Math.PI * 2.0));
+        float spinFactor = handbrakeIn ? 0.15f : 1f;
+        wheelRotation = (wheelRotation + distance / 0.35f * spinFactor) % ((float) (Math.PI * 2.0));
 
         if (engineOn) {
             fuel -= (0.08f + Math.abs(throttle) * 0.22f + Math.abs(speed) * 0.005f) * dt;

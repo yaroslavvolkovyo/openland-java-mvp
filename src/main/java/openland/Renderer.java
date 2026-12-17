@@ -8,11 +8,15 @@ import java.util.Arrays;
  */
 final class Renderer {
     static final float NEAR = 0.1f;
-    static final float AMBIENT = 0.50f;
-    static final float DIFFUSE = 0.62f;
+    static final float AMBIENT = 0.36f;
+    static final float DIFFUSE = 0.86f;
+    static final float SKY_FILL = 0.10f;
 
-    static final int SKY_ZENITH = 0x3F80D8;
-    static final int SKY_HORIZON = 0xC4DAF0;
+    static final int SKY_ZENITH = 0x241826;
+    static final int SKY_HORIZON = 0xE07A36;
+
+    // низкое «злое» солнце у горизонта — как на афишах Death Rally
+    static final float SUN_X = 0.74f, SUN_Y = 0.40f, SUN_Z = 0.54f;
 
     final int w, h;
     final int[] pixels;
@@ -25,12 +29,11 @@ final class Renderer {
     private final float focal, scx, scy, tanHalfH;
 
     // туман
-    float fogStart = 45f, fogEnd = 108f;
+    float fogStart = 40f, fogEnd = 92f;
+    boolean fogEnabled = true;
+    boolean lightingEnabled = true;
     private float fogInv;
     private final int fogR = (SKY_HORIZON >> 16) & 255, fogG = (SKY_HORIZON >> 8) & 255, fogB = SKY_HORIZON & 255;
-
-    // солнце (нормализованное направление «на солнце»)
-    private final float sunX, sunY, sunZ;
 
     // временные буферы
     private final float[] vx = new float[3], vy = new float[3], vz = new float[3];
@@ -48,11 +51,6 @@ final class Renderer {
         this.scx = w / 2f;
         this.scy = h / 2f;
         this.tanHalfH = (w / 2f) / focal;
-        float sx = 0.5f, sy = 0.8f, sz = 0.35f;
-        float l = (float) Math.sqrt(sx * sx + sy * sy + sz * sz);
-        sunX = sx / l;
-        sunY = sy / l;
-        sunZ = sz / l;
     }
 
     void begin(float x, float y, float z, float yaw, float pitch) {
@@ -103,18 +101,41 @@ final class Renderer {
     void tri(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
              int rgb, float hx, float hy, float hz, boolean twoSided) {
         triInternal(x0, y0, z0, x1, y1, z1, x2, y2, z2, rgb, hx, hy, hz,
-                twoSided, null, 0, 0, 0, 0, 0, 0);
+                twoSided, 0f, 1f, 255, true, null, 0, 0, 0, 0, 0, 0);
+    }
+
+    /** Треугольник с глянцевым бликом (specular) — для машин, металла и оружия. */
+    void triSpec(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
+                 int rgb, float hx, float hy, float hz, boolean twoSided, float specular, float shininess) {
+        triInternal(x0, y0, z0, x1, y1, z1, x2, y2, z2, rgb, hx, hy, hz,
+                twoSided, specular, shininess, 255, true, null, 0, 0, 0, 0, 0, 0);
+    }
+
+    /** Полупрозрачный треугольник: мягкие тени, стёкла, дым. */
+    void triAlpha(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
+                  int rgb, float hx, float hy, float hz, boolean twoSided, int alpha, boolean depthWrite) {
+        triInternal(x0, y0, z0, x1, y1, z1, x2, y2, z2, rgb, hx, hy, hz,
+                twoSided, 0f, 1f, Math.max(0, Math.min(255, alpha)), depthWrite,
+                null, 0, 0, 0, 0, 0, 0);
     }
 
     void triTextured(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
                      int rgb, float u0, float v0, float u1, float v1, float u2, float v2,
                      MeshModel.Texture texture, boolean twoSided) {
         triInternal(x0, y0, z0, x1, y1, z1, x2, y2, z2, rgb, 0, 0, 0,
-                twoSided, texture, u0, v0, u1, v1, u2, v2);
+                twoSided, 0f, 1f, 255, true, texture, u0, v0, u1, v1, u2, v2);
+    }
+
+    void triTexturedSpec(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
+                         int rgb, float u0, float v0, float u1, float v1, float u2, float v2,
+                         MeshModel.Texture texture, boolean twoSided, float specular, float shininess) {
+        triInternal(x0, y0, z0, x1, y1, z1, x2, y2, z2, rgb, 0, 0, 0,
+                twoSided, specular, shininess, 255, true, texture, u0, v0, u1, v1, u2, v2);
     }
 
     private void triInternal(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
                              int rgb, float hx, float hy, float hz, boolean twoSided,
+                             float specular, float shininess, int alpha, boolean depthWrite,
                              MeshModel.Texture texture, float u0, float v0, float u1, float v1, float u2, float v2) {
         float e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
         float e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
@@ -140,10 +161,28 @@ final class Renderer {
             if (!twoSided) return;
             nx = -nx; ny = -ny; nz = -nz;
         }
-        float light = AMBIENT + DIFFUSE * Math.max(0f, nx * sunX + ny * sunY + nz * sunZ);
-        int cr = Math.min(255, (int) (((rgb >> 16) & 255) * light));
-        int cg = Math.min(255, (int) (((rgb >> 8) & 255) * light));
-        int cb = Math.min(255, (int) ((rgb & 255) * light));
+        float ndl = Math.max(0f, nx * SUN_X + ny * SUN_Y + nz * SUN_Z);
+        float light = AMBIENT + SKY_FILL * (0.5f + 0.5f * ny) + DIFFUSE * ndl;
+        float highlight = 0f;
+        if (!lightingEnabled) {
+            light = 1f;
+            specular = 0f;
+        }
+        if (specular > 0f) {
+            float vx0 = camX - x0, vy0 = camY - y0, vz0 = camZ - z0;
+            float vl = (float) Math.sqrt(vx0 * vx0 + vy0 * vy0 + vz0 * vz0);
+            if (vl > 1e-6f) {
+                float hxv = SUN_X + vx0 / vl, hyv = SUN_Y + vy0 / vl, hzv = SUN_Z + vz0 / vl;
+                float hl = (float) Math.sqrt(hxv * hxv + hyv * hyv + hzv * hzv);
+                if (hl > 1e-6f) {
+                    float nh = Math.max(0f, (nx * hxv + ny * hyv + nz * hzv) / hl);
+                    if (nh > 0f) highlight = (float) Math.pow(nh, Math.max(1f, shininess)) * specular * 255f;
+                }
+            }
+        }
+        int cr = Math.min(255, (int) (((rgb >> 16) & 255) * light + highlight));
+        int cg = Math.min(255, (int) (((rgb >> 8) & 255) * light + highlight));
+        int cb = Math.min(255, (int) ((rgb & 255) * light + highlight));
 
         // в пространство камеры
         float dx = x0 - camX, dy = y0 - camY, dz = z0 - camZ;
@@ -184,18 +223,19 @@ final class Renderer {
             float sx1 = scx + focal * px[i] / pz[i], sy1 = scy - focal * py[i] / pz[i], iz1 = 1f / pz[i];
             float sx2 = scx + focal * px[i + 1] / pz[i + 1], sy2 = scy - focal * py[i + 1] / pz[i + 1], iz2 = 1f / pz[i + 1];
             if (texture == null) {
-                raster(sx0, sy0, iz0, sx1, sy1, iz1, sx2, sy2, iz2, cr, cg, cb);
+                raster(sx0, sy0, iz0, sx1, sy1, iz1, sx2, sy2, iz2, cr, cg, cb, alpha, depthWrite);
             } else {
                 rasterTextured(sx0, sy0, iz0, pu[0], pv[0],
                         sx1, sy1, iz1, pu[i], pv[i],
                         sx2, sy2, iz2, pu[i + 1], pv[i + 1],
-                        cr, cg, cb, texture);
+                        cr, cg, cb, texture, alpha, depthWrite);
             }
         }
     }
 
     private void raster(float x0, float y0, float z0, float x1, float y1, float z1,
-                        float x2, float y2, float z2, int cr, int cg, int cb) {
+                        float x2, float y2, float z2, int cr, int cg, int cb,
+                        int alpha, boolean depthWrite) {
         int minX = (int) Math.floor(Math.min(x0, Math.min(x1, x2)));
         int maxX = (int) Math.ceil(Math.max(x0, Math.max(x1, x2)));
         int minY = (int) Math.floor(Math.min(y0, Math.min(y1, y2)));
@@ -213,7 +253,6 @@ final class Renderer {
         float a1 = (x2 * y0 - x0 * y2) * inv, b1 = (y2 - y0) * inv, c1 = (x0 - x2) * inv;
         float dz0 = z0 - z2, dz1 = z1 - z2;
         final float eps = -1e-4f;   // небольшой допуск, чтобы не было дырок на стыках
-        final int color = (cr << 16) | (cg << 8) | cb;
 
         for (int y = minY; y <= maxY; y++) {
             float pyc = y + 0.5f;
@@ -226,17 +265,26 @@ final class Renderer {
                 if (w0 < eps || w1 < eps || w2 < eps) continue;
                 float iz = z2 + w0 * dz0 + w1 * dz1;
                 if (iz > zbuf[idx]) {
-                    zbuf[idx] = iz;
+                    if (depthWrite) zbuf[idx] = iz;
                     float z = 1f / iz;
-                    if (z > fogStart) {
+                    int fr = cr, fg = cg, fb = cb;
+                    if (fogEnabled && z > fogStart) {
                         float t = (z - fogStart) * fogInv;
                         if (t > 1f) t = 1f;
                         int ti = (int) (t * 256f), si = 256 - ti;
-                        pixels[idx] = (((cr * si + fogR * ti) >> 8) << 16)
-                                | (((cg * si + fogG * ti) >> 8) << 8)
-                                | ((cb * si + fogB * ti) >> 8);
-                    } else {
-                        pixels[idx] = color;
+                        fr = (cr * si + fogR * ti) >> 8;
+                        fg = (cg * si + fogG * ti) >> 8;
+                        fb = (cb * si + fogB * ti) >> 8;
+                    }
+                    if (alpha >= 255) {
+                        pixels[idx] = (fr << 16) | (fg << 8) | fb;
+                    } else if (alpha > 0) {
+                        int dst = pixels[idx];
+                        float a = alpha * (1f / 255f), ia = 1f - a;
+                        int rr = (int) (((dst >> 16) & 255) * ia + fr * a);
+                        int gg = (int) (((dst >> 8) & 255) * ia + fg * a);
+                        int bb = (int) ((dst & 255) * ia + fb * a);
+                        pixels[idx] = (Math.min(255, rr) << 16) | (Math.min(255, gg) << 8) | Math.min(255, bb);
                     }
                 }
             }
@@ -246,7 +294,8 @@ final class Renderer {
     private void rasterTextured(float x0, float y0, float z0, float u0, float v0,
                                 float x1, float y1, float z1, float u1, float v1,
                                 float x2, float y2, float z2, float u2, float v2,
-                                int cr, int cg, int cb, MeshModel.Texture texture) {
+                                int cr, int cg, int cb, MeshModel.Texture texture,
+                                int alpha, boolean depthWrite) {
         int minX = Math.max(0, (int) Math.floor(Math.min(x0, Math.min(x1, x2))));
         int maxX = Math.min(w - 1, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
         int minY = Math.max(0, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
@@ -280,16 +329,89 @@ final class Renderer {
                     int green = (((texel >> 8) & 255) * cg) >> 8;
                     int blue = ((texel & 255) * cb) >> 8;
                     float depth = 1f / iz;
-                    zbuf[idx] = iz;
-                    if (depth > fogStart) {
+                    if (depthWrite) zbuf[idx] = iz;
+                    if (fogEnabled && depth > fogStart) {
                         float t = Math.min(1f, (depth - fogStart) * fogInv);
                         int ti = (int) (t * 256f), si = 256 - ti;
-                        pixels[idx] = (((red * si + fogR * ti) >> 8) << 16)
-                                | (((green * si + fogG * ti) >> 8) << 8)
-                                | ((blue * si + fogB * ti) >> 8);
-                    } else {
-                        pixels[idx] = (red << 16) | (green << 8) | blue;
+                        red = (red * si + fogR * ti) >> 8;
+                        green = (green * si + fogG * ti) >> 8;
+                        blue = (blue * si + fogB * ti) >> 8;
                     }
+                    if (alpha >= 255) {
+                        pixels[idx] = (red << 16) | (green << 8) | blue;
+                    } else if (alpha > 0) {
+                        int dst = pixels[idx];
+                        float a = alpha * (1f / 255f), ia = 1f - a;
+                        int rr = (int) (((dst >> 16) & 255) * ia + red * a);
+                        int gg = (int) (((dst >> 8) & 255) * ia + green * a);
+                        int bb = (int) ((dst & 255) * ia + blue * a);
+                        pixels[idx] = (Math.min(255, rr) << 16) | (Math.min(255, gg) << 8) | Math.min(255, bb);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- частицы и свечение
+
+    /**
+     * Круглый мягкий спрайт в мировых координатах (дым, пыль, вспышка, облако).
+     * Радиус задаётся в метрах, альфа — 0..1. Спрайт не пишет в z-буфер.
+     */
+    void softSprite(float wx, float wy, float wz, float radius, int rgb, float alpha) {
+        sprite(wx, wy, wz, radius, rgb, alpha, false);
+    }
+
+    /** Аддитивное свечение: вспышки выстрела, блики, солнце. */
+    void glow(float wx, float wy, float wz, float radius, int rgb, float alpha) {
+        sprite(wx, wy, wz, radius, rgb, alpha, true);
+    }
+
+    private void sprite(float wx, float wy, float wz, float radius, int rgb, float alpha, boolean additive) {
+        if (alpha <= 0f || radius <= 0f) return;
+        float dx = wx - camX, dy = wy - camY, dz = wz - camZ;
+        float cx = dx * rx + dy * ry + dz * rz;
+        float cy = dx * ux + dy * uy + dz * uz;
+        float cz = dx * fx + dy * fy + dz * fz;
+        if (cz < NEAR) return;
+        float inv = 1f / cz;
+        float sx = scx + focal * cx * inv;
+        float sy = scy - focal * cy * inv;
+        float rad = radius * focal * inv;
+        if (rad < 0.35f) rad = 0.35f;
+        int minX = (int) Math.floor(sx - rad), maxX = (int) Math.ceil(sx + rad);
+        int minY = (int) Math.floor(sy - rad), maxY = (int) Math.ceil(sy + rad);
+        if (minX < 0) minX = 0;
+        if (minY < 0) minY = 0;
+        if (maxX > w - 1) maxX = w - 1;
+        if (maxY > h - 1) maxY = h - 1;
+        if (minX > maxX || minY > maxY) return;
+        float ir = 1f / rad;
+        float maxAlpha = Math.min(1f, alpha);
+        int cr = (rgb >> 16) & 255, cg = (rgb >> 8) & 255, cb = rgb & 255;
+        for (int yy = minY; yy <= maxY; yy++) {
+            float ny = (yy + 0.5f - sy) * ir;
+            float ny2 = ny * ny;
+            int idx = yy * w + minX;
+            for (int xx = minX; xx <= maxX; xx++, idx++) {
+                float nx = (xx + 0.5f - sx) * ir;
+                float d2 = nx * nx + ny2;
+                if (d2 >= 1f) continue;
+                if (inv <= zbuf[idx]) continue;
+                float fall = 1f - d2;
+                float a = maxAlpha * fall * (0.45f + 0.55f * fall);
+                int dst = pixels[idx];
+                if (additive) {
+                    int rr = ((dst >> 16) & 255) + (int) (cr * a);
+                    int gg = ((dst >> 8) & 255) + (int) (cg * a);
+                    int bb = (dst & 255) + (int) (cb * a);
+                    pixels[idx] = (Math.min(255, rr) << 16) | (Math.min(255, gg) << 8) | Math.min(255, bb);
+                } else {
+                    float ia = 1f - a;
+                    int rr = (int) (((dst >> 16) & 255) * ia + cr * a);
+                    int gg = (int) (((dst >> 8) & 255) * ia + cg * a);
+                    int bb = (int) ((dst & 255) * ia + cb * a);
+                    pixels[idx] = (Math.min(255, rr) << 16) | (Math.min(255, gg) << 8) | Math.min(255, bb);
                 }
             }
         }

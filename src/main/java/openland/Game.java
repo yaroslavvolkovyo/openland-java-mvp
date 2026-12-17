@@ -13,8 +13,8 @@ final class Game {
     private static final float SHOTGUN_RANGE = 24f;
     private static final float LEPRECHAUN_SPAWN_INTERVAL = 300f;
     static final float SHOTGUN_MUZZLE_FORWARD = 1.4f;
-    static final float SHOTGUN_MUZZLE_RIGHT = 0.22f;
-    static final float SHOTGUN_MUZZLE_DOWN = 0.24f;
+    static final float SHOTGUN_MUZZLE_RIGHT = 0.30f;
+    static final float SHOTGUN_MUZZLE_DOWN = 0.34f;
     private static final int[] ROULETTE_NUMBERS = {
             0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10,
             5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26
@@ -71,6 +71,45 @@ final class Game {
         final float vx, vy, vz;
     }
 
+    /** Тёмный след от покрышек на земле во время заноса. */
+    static final class SkidMark {
+        final float x0, z0, x1, z1, halfWidth, maxLife;
+        final boolean onRoad;
+        float life;
+
+        SkidMark(float x0, float z0, float x1, float z1, float halfWidth, boolean onRoad) {
+            this.x0 = x0; this.z0 = z0; this.x1 = x1; this.z1 = z1;
+            this.halfWidth = halfWidth;
+            this.onRoad = onRoad;
+            this.maxLife = onRoad ? 7f : 4.5f;
+            this.life = maxLife;
+        }
+    }
+
+    /** Лёгкий дым/пыль: дым из-под колёс, пыль с грунта, выхлоп. */
+    static final class SmokeParticle {
+        float x, y, z, vx, vy, vz, life;
+        final float maxLife, size0, size1, alpha0, drag;
+        final int color;
+
+        SmokeParticle(float x, float y, float z, float vx, float vy, float vz,
+                      float life, float size0, float size1, float alpha0, int color, float drag) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.vx = vx;
+            this.vy = vy;
+            this.vz = vz;
+            this.life = life;
+            this.maxLife = life;
+            this.size0 = size0;
+            this.size1 = size1;
+            this.alpha0 = alpha0;
+            this.color = color;
+            this.drag = drag;
+        }
+    }
+
     static final class ShotSmoke {
         float x, y, z, vx, vy, vz, life, size;
         final float maxLife;
@@ -115,6 +154,8 @@ final class Game {
     final Inventory inventory = new Inventory(4, 4);
     final Input input = new Input();
     final ArrayList<MudParticle> mudParticles = new ArrayList<>();
+    final ArrayList<SmokeParticle> smokeParticles = new ArrayList<>();
+    final ArrayList<SkidMark> skidMarks = new ArrayList<>();
     final ArrayList<CombatEffect> combatEffects = new ArrayList<>();
     final ArrayList<BulletTracer> bulletTracers = new ArrayList<>();
     final ArrayList<ShotSmoke> shotSmoke = new ArrayList<>();
@@ -157,6 +198,11 @@ final class Game {
     private float rouletteStartAngle;
     private float rouletteTargetAngle;
     private float mudEmitTimer;
+    private float smokeEmitTimer;
+    private float exhaustTimer;
+    private final float[] skidLastX = new float[2];
+    private final float[] skidLastZ = new float[2];
+    private final boolean[] skidActive = new boolean[2];
 
     // камера (читается рендерером)
     float camX, camY, camZ, camYaw, camPitch;
@@ -214,6 +260,7 @@ final class Game {
         updateCombatEffects(dt);
         car.alignToGround(world, Math.min(1f, dt * 4f));
         updateMudParticles(dt);
+        updateSmokeParticles(dt);
         updateSurvival(dt);
         updateDetector(dt);
         updateCamera();
@@ -446,13 +493,13 @@ final class Game {
                 - upY * SHOTGUN_MUZZLE_DOWN;
         float z = camZ + forwardZ * SHOTGUN_MUZZLE_FORWARD
                 + rightZ * SHOTGUN_MUZZLE_RIGHT - upZ * SHOTGUN_MUZZLE_DOWN;
-        for (int i = 0; i < 5; i++) {
-            float spread = (combatRandom.nextFloat() - 0.5f) * 0.65f;
+        for (int i = 0; i < 9; i++) {
+            float spread = (combatRandom.nextFloat() - 0.5f) * 0.9f;
             shotSmoke.add(new ShotSmoke(x, y, z,
-                    forwardX * (0.35f + combatRandom.nextFloat() * 0.45f) + rightX * spread,
-                    0.12f + combatRandom.nextFloat() * 0.34f + upY * 0.15f,
-                    forwardZ * (0.35f + combatRandom.nextFloat() * 0.45f) + rightZ * spread,
-                    0.45f + combatRandom.nextFloat() * 0.22f));
+                    forwardX * (0.35f + combatRandom.nextFloat() * 0.65f) + rightX * spread,
+                    0.15f + combatRandom.nextFloat() * 0.40f + upY * 0.15f,
+                    forwardZ * (0.35f + combatRandom.nextFloat() * 0.65f) + rightZ * spread,
+                    0.50f + combatRandom.nextFloat() * 0.30f));
         }
     }
 
@@ -664,8 +711,8 @@ final class Game {
             smoke.x += smoke.vx * dt;
             smoke.y += smoke.vy * dt;
             smoke.z += smoke.vz * dt;
-            smoke.vy = Math.min(0.7f, smoke.vy + dt * 0.18f);
-            smoke.size = Math.min(0.13f, smoke.size + dt * 0.14f);
+            smoke.vy = Math.min(0.7f, smoke.vy + dt * 0.20f);
+            smoke.size = Math.min(0.24f, smoke.size + dt * 0.28f);
             smoke.vx *= 0.985f;
             smoke.vz *= 0.985f;
         }
@@ -683,6 +730,9 @@ final class Game {
         }
         car.update(dt, thr, st, handbrake, true, world);
         updateMudEmission(dt);
+        updateTireSmoke(dt);
+        updateSkidMarks(dt);
+        updateExhaust(dt);
         if (car.impact > 0f) {
             if (car.impact > 4f) {
                 shake = Math.min(0.6f, car.impact * 0.04f);
@@ -1012,9 +1062,9 @@ final class Game {
         mudEmitTimer -= dt;
         while (mudEmitTimer <= 0f) {
             for (int side : new int[]{-1, 1}) {
-                float localX = side * (car.model.halfWidth + 0.04f);
-                float px = car.wx(localX, 0f, -1.15f);
-                float pz = car.wz(localX, 0f, -1.15f);
+                float localX = side * car.model.wheelTrackX;
+                float px = car.wx(localX, 0.02f, car.model.rearAxleZ);
+                float pz = car.wz(localX, 0.02f, car.model.rearAxleZ);
                 float ground = world.groundHeight(px, pz);
                 float forwardX = (float) Math.sin(car.yaw), forwardZ = (float) Math.cos(car.yaw);
                 float spreadX = (mudRandom.nextFloat() - 0.5f) * 2.0f;
@@ -1028,6 +1078,128 @@ final class Game {
             }
             mudEmitTimer += 0.09f;
         }
+    }
+
+    /** Следы покрышек при заносе и блокировке задних колёс. */
+    private void updateSkidMarks(float dt) {
+        boolean sliding = Math.abs(car.speed) > 2.5f
+                && (Math.abs(car.lateralSpeed) > 2.2f
+                || (car.handbrake && Math.abs(car.speed) > 2.5f));
+        boolean onRoad = World.nearRoad(car.x, car.z, 4.7f);
+        for (int side = -1; side <= 1; side += 2) {
+            int index = side < 0 ? 0 : 1;
+            float localX = side * car.model.wheelTrackX;
+            float px = car.wx(localX, 0.03f, car.model.rearAxleZ);
+            float pz = car.wz(localX, 0.03f, car.model.rearAxleZ);
+            if (!sliding) {
+                skidActive[index] = false;
+                continue;
+            }
+            if (!skidActive[index]) {
+                skidActive[index] = true;
+                skidLastX[index] = px;
+                skidLastZ[index] = pz;
+                continue;
+            }
+            float dx = px - skidLastX[index], dz = pz - skidLastZ[index];
+            float d2 = dx * dx + dz * dz;
+            if (d2 > 0.0004f) {
+                if (d2 < 4f) {
+                    skidMarks.add(new SkidMark(skidLastX[index], skidLastZ[index], px, pz,
+                            onRoad ? 0.12f : 0.16f, onRoad));
+                    while (skidMarks.size() > 600) skidMarks.remove(0);
+                }
+                skidLastX[index] = px;
+                skidLastZ[index] = pz;
+            }
+        }
+        for (int i = skidMarks.size() - 1; i >= 0; i--) {
+            SkidMark mark = skidMarks.get(i);
+            mark.life -= dt;
+            if (mark.life <= 0f) skidMarks.remove(i);
+        }
+    }
+
+    /** Дым из-под колёс при заносе/ручнике, пыль на грунте. */
+    private void updateTireSmoke(float dt) {
+        boolean onRoad = World.nearRoad(car.x, car.z, 4.7f);
+        float speed = Math.abs(car.speed);
+        boolean skidding = Math.abs(car.lateralSpeed) > 2.2f
+                || (car.handbrake && speed > 3.5f);
+        float force = skidding ? Math.max(0.42f, car.drift) : 0f;
+        if (force <= 0.03f || speed < 2f || smokeParticles.size() > 110) {
+            smokeEmitTimer = Math.min(smokeEmitTimer, 0.02f);
+            return;
+        }
+        smokeEmitTimer -= dt;
+        float interval = 0.08f / Math.max(0.5f, Math.min(1f, force));
+        while (smokeEmitTimer <= 0f) {
+            smokeEmitTimer += interval;
+            for (int side : new int[]{-1, 1}) {
+                float localX = side * car.model.wheelTrackX;
+                float px = car.wx(localX, 0.06f, car.model.rearAxleZ);
+                float py = car.wy(localX, 0.06f, car.model.rearAxleZ);
+                float pz = car.wz(localX, 0.06f, car.model.rearAxleZ);
+                float vx = car.worldVx * 0.10f + (mudRandom.nextFloat() - 0.5f) * 1.4f;
+                float vy = 0.65f + mudRandom.nextFloat() * 0.9f;
+                float vz = car.worldVz * 0.10f + (mudRandom.nextFloat() - 0.5f) * 1.4f;
+                float life = 0.65f + mudRandom.nextFloat() * 0.45f;
+                float size0 = 0.12f + mudRandom.nextFloat() * 0.07f;
+                float size1 = 0.62f + mudRandom.nextFloat() * 0.42f;
+                float alpha = (onRoad ? 0.46f : 0.38f) + mudRandom.nextFloat() * 0.14f;
+                int color = onRoad ? 0xE7E4DD : 0xD6C6AA;
+                addSmoke(px, py, pz, vx, vy, vz, life, size0, size1, alpha, color, 1.7f);
+            }
+        }
+    }
+
+    /** Лёгкий выхлоп из-под задней части машины. */
+    private void updateExhaust(float dt) {
+        if (!car.engineOn) {
+            exhaustTimer = 0.12f;
+            return;
+        }
+        exhaustTimer -= dt;
+        while (exhaustTimer <= 0f) {
+            exhaustTimer += 0.11f;
+            float localX = 0.42f;
+            float localZ = car.model.rearAxleZ - 0.45f;
+            float px = car.wx(localX, 0.24f, localZ);
+            float py = car.wy(localX, 0.24f, localZ);
+            float pz = car.wz(localX, 0.24f, localZ);
+            float vx = car.worldVx * 0.25f + (mudRandom.nextFloat() - 0.5f) * 0.25f;
+            float vy = 0.28f + mudRandom.nextFloat() * 0.30f;
+            float vz = car.worldVz * 0.25f + (mudRandom.nextFloat() - 0.5f) * 0.25f;
+            addSmoke(px, py, pz, vx, vy, vz, 0.55f + mudRandom.nextFloat() * 0.35f,
+                    0.05f, 0.34f + mudRandom.nextFloat() * 0.10f,
+                    0.16f, 0x9A9C9C, 2.2f);
+        }
+    }
+
+    private void addSmoke(float x, float y, float z, float vx, float vy, float vz,
+                          float life, float size0, float size1, float alpha0, int color, float drag) {
+        smokeParticles.add(new SmokeParticle(x, y, z, vx, vy, vz,
+                life, size0, size1, alpha0, color, drag));
+    }
+
+    private void updateSmokeParticles(float dt) {
+        for (int i = smokeParticles.size() - 1; i >= 0; i--) {
+            SmokeParticle p = smokeParticles.get(i);
+            p.life -= dt;
+            if (p.life <= 0f) {
+                smokeParticles.remove(i);
+                continue;
+            }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.z += p.vz * dt;
+            float damp = Math.max(0f, 1f - p.drag * dt);
+            p.vx *= damp;
+            p.vz *= damp;
+            p.vy += 0.42f * dt;
+            p.vy *= Math.max(0f, 1f - 0.7f * dt);
+        }
+        while (smokeParticles.size() > 130) smokeParticles.remove(0);
     }
 
     private void updateMudParticles(float dt) {

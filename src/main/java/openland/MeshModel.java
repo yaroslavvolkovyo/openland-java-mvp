@@ -17,8 +17,6 @@ import java.util.Map;
 
 final class MeshModel {
     private static final int MAX_VEHICLE_TRIANGLES = 20000;
-    private static final int MAX_WEAPON_TRIANGLES = 9000;
-    private static final float WEAPON_VOXEL_SIZE = 0.32f;
     private static final int[] MUSKET_GROUP_COLORS = {
             0xA5765D, 0x55595D, 0x64452F, 0x707579,
             0xB18168, 0x9E715A, 0x443329, 0x805B40
@@ -29,6 +27,8 @@ final class MeshModel {
     final int[] colors;
     final int[] textureIds;
     final Texture[] textures;
+    float specular;
+    float shininess;
 
     private MeshModel(Builder builder, Texture[] textures) {
         positions = Arrays.copyOf(builder.positions, builder.positionCount);
@@ -38,18 +38,43 @@ final class MeshModel {
         this.textures = textures;
     }
 
+    /** Включает глянцевый блик для всех треугольников модели (машины, металл). */
+    MeshModel glossy(float specular, float shininess) {
+        this.specular = specular;
+        this.shininess = shininess;
+        return this;
+    }
+
     static MeshModel loadMinicab() {
         byte[] source = resource("/openland/models/minicab.obj");
         Texture texture = Texture.fromResource("/openland/models/minicab.png", true);
-        return loadObj(source, ObjLayout.VEHICLE, texture, false);
+        dustyTint(texture);
+        return loadObj(source, ObjLayout.VEHICLE, texture, false).glossy(0.34f, 30f);
+    }
+
+    /** Пыльно-ржавый оттенок штатной текстуры: машина должна выглядеть бывалой. */
+    private static void dustyTint(Texture texture) {
+        for (int i = 0; i < texture.pixels.length; i++) {
+            int p = texture.pixels[i];
+            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+            int lum = (int) (r * 0.30f + g * 0.59f + b * 0.11f);
+            int nr = clampByte((int) (r * 0.70f + lum * 0.12f + 20f));
+            int ng = clampByte((int) (g * 0.60f + lum * 0.12f + 10f));
+            int nb = clampByte((int) (b * 0.48f + lum * 0.10f + 2f));
+            texture.pixels[i] = (nr << 16) | (ng << 8) | nb;
+        }
+    }
+
+    private static int clampByte(int v) {
+        return v < 0 ? 0 : Math.min(255, v);
     }
 
     static MeshModel loadMusket() {
-        return loadObj(resource("/openland/models/musket.obj"), ObjLayout.WEAPON, null, true);
+        return loadObj(resource("/openland/models/musket.obj"), ObjLayout.WEAPON, null, true).glossy(0.42f, 34f);
     }
 
     static MeshModel loadJeep() {
-        return loadGlb(resource("/openland/models/jeep.glb"));
+        return loadGlb(resource("/openland/models/jeep.glb")).glossy(0.34f, 30f);
     }
 
     void draw(Renderer renderer, float x, float y, float z, float[] rotation) {
@@ -68,12 +93,12 @@ final class MeshModel {
             if (textureId >= 0) {
                 int t = triangle * 6;
                 Texture texture = textures[textureId];
-                renderer.triTextured(x0, y0, z0, x1, y1, z1, x2, y2, z2,
+                renderer.triTexturedSpec(x0, y0, z0, x1, y1, z1, x2, y2, z2,
                         colors[triangle], uv[t], uv[t + 1], uv[t + 2], uv[t + 3], uv[t + 4], uv[t + 5],
-                        texture, true);
+                        texture, true, specular, shininess);
             } else {
-                renderer.tri(x0, y0, z0, x1, y1, z1, x2, y2, z2,
-                        colors[triangle], 0, 0, 0, true);
+                renderer.triSpec(x0, y0, z0, x1, y1, z1, x2, y2, z2,
+                        colors[triangle], 0, 0, 0, true, specular, shininess);
             }
         }
     }
@@ -138,20 +163,21 @@ final class MeshModel {
         if (!Float.isFinite(min[0]) || !Float.isFinite(min[1]) || !Float.isFinite(min[2])) {
             throw new IllegalStateException("OBJ model has no referenced vertices");
         }
+        float[] ranges = {max[0] - min[0], max[1] - min[1], max[2] - min[2]};
+        if (layout == ObjLayout.WEAPON) {
+            return loadWeapon(source, vertices, min, ranges);
+        }
 
         int triangleStride = 1;
         if (layout == ObjLayout.VEHICLE) {
             triangleStride = Math.max(1, (totalTriangles + MAX_VEHICLE_TRIANGLES - 1) / MAX_VEHICLE_TRIANGLES);
         }
-        Builder builder = new Builder(Math.min(totalTriangles, layout == ObjLayout.WEAPON
-                ? MAX_WEAPON_TRIANGLES : MAX_VEHICLE_TRIANGLES));
-        float[] ranges = {max[0] - min[0], max[1] - min[1], max[2] - min[2]};
+        Builder builder = new Builder(Math.min(totalTriangles, MAX_VEHICLE_TRIANGLES));
         vertexIndex = 0;
         uvIndex = 0;
         int triangleIndex = 0;
         int groupIndex = 0;
         boolean hasGroup = false;
-        Map<Long, Integer> weaponVoxels = layout == ObjLayout.WEAPON ? new HashMap<>() : null;
         try (BufferedReaderLines lines = new BufferedReaderLines(source)) {
             String line;
             while ((line = lines.readLine()) != null) {
@@ -171,9 +197,7 @@ final class MeshModel {
                         int color = groupColors
                                 ? MUSKET_GROUP_COLORS[groupIndex % MUSKET_GROUP_COLORS.length]
                                 : 0xFFFFFF;
-                        if (layout == ObjLayout.WEAPON) {
-                            addWeaponVoxel(weaponVoxels, vertices, first, previous, current, min, color);
-                        } else if (triangleIndex % triangleStride == 0) {
+                        if (triangleIndex % triangleStride == 0) {
                             addObjTriangle(builder, vertices, texCoords, first, previous, current,
                                     min, ranges, layout, texture, color);
                         }
@@ -185,73 +209,140 @@ final class MeshModel {
         } catch (IOException | NumberFormatException e) {
             throw new IllegalStateException("Could not parse OBJ model", e);
         }
-        if (layout == ObjLayout.WEAPON) {
-            builder = buildWeaponSurface(weaponVoxels, min, ranges);
-        }
         Texture[] textures = texture == null ? new Texture[0] : new Texture[]{texture};
         return new MeshModel(builder, textures);
     }
 
-    private static void addWeaponVoxel(Map<Long, Integer> voxels, float[] vertices,
-                                       ObjIndex a, ObjIndex b, ObjIndex c, float[] min, int color) {
-        int aOffset = a.vertex * 3, bOffset = b.vertex * 3, cOffset = c.vertex * 3;
-        float cx = (vertices[aOffset] + vertices[bOffset] + vertices[cOffset]) / 3f;
-        float cy = (vertices[aOffset + 1] + vertices[bOffset + 1] + vertices[cOffset + 1]) / 3f;
-        float cz = (vertices[aOffset + 2] + vertices[bOffset + 2] + vertices[cOffset + 2]) / 3f;
-        int gx = Math.max(0, (int) ((cx - min[0]) / WEAPON_VOXEL_SIZE));
-        int gy = Math.max(0, (int) ((cy - min[1]) / WEAPON_VOXEL_SIZE));
-        int gz = Math.max(0, (int) ((cz - min[2]) / WEAPON_VOXEL_SIZE));
-        long key = ((long) gx << 12) | ((long) gy << 6) | gz;
-        voxels.putIfAbsent(key, color);
-    }
-
-    private static Builder buildWeaponSurface(Map<Long, Integer> voxels, float[] min, float[] ranges) {
-        Builder builder = new Builder(voxels.size() * 4);
-        float hx = WEAPON_VOXEL_SIZE * 0.5f * 0.22f / ranges[2];
-        float hy = WEAPON_VOXEL_SIZE * 0.5f * 0.31f / ranges[1];
-        float hz = WEAPON_VOXEL_SIZE * 0.5f * 1.48f / ranges[0];
-        for (Map.Entry<Long, Integer> entry : voxels.entrySet()) {
-            long key = entry.getKey();
-            int gx = (int) (key >> 12);
-            int gy = (int) ((key >> 6) & 63);
-            int gz = (int) (key & 63);
-            float cx = -0.11f + (gz + 0.5f) * WEAPON_VOXEL_SIZE * 0.22f / ranges[2];
-            float cy = -0.155f + (gy + 0.5f) * WEAPON_VOXEL_SIZE * 0.31f / ranges[1];
-            float cz = -0.74f + (gx + 0.5f) * WEAPON_VOXEL_SIZE * 1.48f / ranges[0];
-            int color = entry.getValue();
-            if (gx == 0 || !voxels.containsKey(key - (1L << 12))) {
-                addQuad(builder, cx - hx, cy - hy, cz - hz, cx - hx, cy + hy, cz - hz,
-                        cx - hx, cy + hy, cz + hz, cx - hx, cy - hy, cz + hz, color);
+    /**
+     * Оружие грузим как настоящую сетку, а не как воксели: вершины объединяются
+     * по мелкой 3D-сетке (vertex clustering), поэтому силуэт остаётся чётким,
+     * а число треугольников — приемлемым для программного рендера.
+     */
+    private static MeshModel loadWeapon(byte[] source, float[] vertices, float[] min, float[] ranges) {
+        float longest = Math.max(ranges[0], Math.max(ranges[1], ranges[2]));
+        // ~10 тысяч треугольников: силуэт остаётся чётким, но вид оружия не просаживает кадры
+        float cellSize = Math.max(1e-4f, longest / 122f);
+        WeaponClusters clusters = new WeaponClusters(min, cellSize);
+        Map<Long, Integer> seen = new HashMap<>();
+        int[] triClusters = new int[4096 * 3];
+        int[] triColors = new int[4096];
+        int triCount = 0;
+        int groupIndex = 0;
+        boolean hasGroup = false;
+        int vertexIndex = 0;
+        try (BufferedReaderLines lines = new BufferedReaderLines(source)) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+                if (line.startsWith("v ")) {
+                    vertexIndex++;
+                } else if (line.startsWith("g ")) {
+                    if (hasGroup) groupIndex++;
+                    hasGroup = true;
+                } else if (line.startsWith("f ")) {
+                    String[] face = fields(line);
+                    ObjIndex first = parseObjIndex(face[1], vertexIndex, 0);
+                    ObjIndex previous = parseObjIndex(face[2], vertexIndex, 0);
+                    for (int i = 3; i < face.length; i++) {
+                        ObjIndex current = parseObjIndex(face[i], vertexIndex, 0);
+                        int color = MUSKET_GROUP_COLORS[groupIndex % MUSKET_GROUP_COLORS.length];
+                        int a = clusters.clusterOf(vertices, first.vertex, groupIndex);
+                        int b = clusters.clusterOf(vertices, previous.vertex, groupIndex);
+                        int c = clusters.clusterOf(vertices, current.vertex, groupIndex);
+                        if (a != b && b != c && a != c) {
+                            int lo = Math.min(a, Math.min(b, c));
+                            int hi = Math.max(a, Math.max(b, c));
+                            int mid = a + b + c - lo - hi;
+                            long key = ((long) lo << 42) | ((long) mid << 21) | hi;
+                            if (seen.putIfAbsent(key, 1) == null) {
+                                if (triCount == triColors.length) {
+                                    triClusters = Arrays.copyOf(triClusters, triCount * 6);
+                                    triColors = Arrays.copyOf(triColors, triCount * 2);
+                                }
+                                triClusters[triCount * 3] = a;
+                                triClusters[triCount * 3 + 1] = b;
+                                triClusters[triCount * 3 + 2] = c;
+                                triColors[triCount] = color;
+                                triCount++;
+                            }
+                        }
+                        previous = current;
+                    }
+                }
             }
-            if (!voxels.containsKey(key + (1L << 12))) {
-                addQuad(builder, cx + hx, cy - hy, cz - hz, cx + hx, cy - hy, cz + hz,
-                        cx + hx, cy + hy, cz + hz, cx + hx, cy + hy, cz - hz, color);
-            }
-            if (gy == 0 || !voxels.containsKey(key - (1L << 6))) {
-                addQuad(builder, cx - hx, cy - hy, cz - hz, cx - hx, cy - hy, cz + hz,
-                        cx + hx, cy - hy, cz + hz, cx + hx, cy - hy, cz - hz, color);
-            }
-            if (!voxels.containsKey(key + (1L << 6))) {
-                addQuad(builder, cx - hx, cy + hy, cz - hz, cx + hx, cy + hy, cz - hz,
-                        cx + hx, cy + hy, cz + hz, cx - hx, cy + hy, cz + hz, color);
-            }
-            if (gz == 0 || !voxels.containsKey(key - 1)) {
-                addQuad(builder, cx - hx, cy - hy, cz - hz, cx + hx, cy - hy, cz - hz,
-                        cx + hx, cy + hy, cz - hz, cx - hx, cy + hy, cz - hz, color);
-            }
-            if (!voxels.containsKey(key + 1)) {
-                addQuad(builder, cx - hx, cy - hy, cz + hz, cx - hx, cy + hy, cz + hz,
-                        cx + hx, cy + hy, cz + hz, cx + hx, cy - hy, cz + hz, color);
-            }
+        } catch (IOException | NumberFormatException e) {
+            throw new IllegalStateException("Could not parse weapon OBJ model", e);
         }
-        return builder;
+        int clusterCount = clusters.count;
+        float[] px = new float[clusterCount], py = new float[clusterCount], pz = new float[clusterCount];
+        for (int i = 0; i < clusterCount; i++) {
+            float inv = 1f / clusters.counts[i];
+            float rawX = clusters.sumX[i] * inv;
+            float rawY = clusters.sumY[i] * inv;
+            float rawZ = clusters.sumZ[i] * inv;
+            px[i] = centered(rawZ, min[2], ranges[2], 0.22f);
+            py[i] = centered(rawY, min[1], ranges[1], 0.31f);
+            pz[i] = centered(rawX, min[0], ranges[0], 1.48f);
+        }
+        Builder builder = new Builder(triCount + 16);
+        float[] points = new float[9];
+        float[] noUv = new float[6];
+        for (int t = 0; t < triCount; t++) {
+            int a = triClusters[t * 3], b = triClusters[t * 3 + 1], c = triClusters[t * 3 + 2];
+            points[0] = px[a]; points[1] = py[a]; points[2] = pz[a];
+            points[3] = px[b]; points[4] = py[b]; points[5] = pz[b];
+            points[6] = px[c]; points[7] = py[c]; points[8] = pz[c];
+            builder.add(points, noUv, triColors[t], -1);
+        }
+        return new MeshModel(builder, new Texture[0]);
     }
 
-    private static void addQuad(Builder builder,
-                                float x0, float y0, float z0, float x1, float y1, float z1,
-                                float x2, float y2, float z2, float x3, float y3, float z3, int color) {
-        builder.add(new float[]{x0, y0, z0, x1, y1, z1, x2, y2, z2}, new float[6], color, -1);
-        builder.add(new float[]{x0, y0, z0, x2, y2, z2, x3, y3, z3}, new float[6], color, -1);
+    /** Объединение вершин по 3D-ячейкам (отдельно для каждой группы/материала). */
+    private static final class WeaponClusters {
+        final float minX, minY, minZ, cell;
+        final Map<Long, Integer> cells = new HashMap<>();
+        final Map<Long, Integer> vertexToCluster = new HashMap<>();
+        float[] sumX = new float[1024], sumY = new float[1024], sumZ = new float[1024];
+        int[] counts = new int[1024];
+        int count;
+
+        WeaponClusters(float[] min, float cell) {
+            this.minX = min[0];
+            this.minY = min[1];
+            this.minZ = min[2];
+            this.cell = cell;
+        }
+
+        int clusterOf(float[] vertices, int vertex, int group) {
+            long vkey = ((long) group << 32) | (vertex & 0xffffffffL);
+            Integer existing = vertexToCluster.get(vkey);
+            if (existing != null) return existing;
+            int offset = vertex * 3;
+            float x = vertices[offset], y = vertices[offset + 1], z = vertices[offset + 2];
+            int gx = Math.max(0, (int) ((x - minX) / cell));
+            int gy = Math.max(0, (int) ((y - minY) / cell));
+            int gz = Math.max(0, (int) ((z - minZ) / cell));
+            long key = ((long) group << 48) | ((long) (gx & 0xffff) << 32)
+                    | ((long) (gy & 0xffff) << 16) | (gz & 0xffff);
+            Integer cellId = cells.get(key);
+            if (cellId == null) {
+                cellId = count++;
+                if (cellId >= counts.length) {
+                    int capacity = counts.length * 2;
+                    sumX = Arrays.copyOf(sumX, capacity);
+                    sumY = Arrays.copyOf(sumY, capacity);
+                    sumZ = Arrays.copyOf(sumZ, capacity);
+                    counts = Arrays.copyOf(counts, capacity);
+                }
+                cells.put(key, cellId);
+            }
+            int id = cellId;
+            sumX[id] += x;
+            sumY[id] += y;
+            sumZ[id] += z;
+            counts[id]++;
+            vertexToCluster.put(vkey, id);
+            return id;
+        }
     }
 
     private static void addObjTriangle(Builder builder, float[] vertices, float[] texCoords,
@@ -267,7 +358,8 @@ final class MeshModel {
             if (layout == ObjLayout.VEHICLE) {
                 points[vertex * 3] = centered(sz, min[2], ranges[2], 1.72f);
                 points[vertex * 3 + 1] = 0.14f + scaled(sy, min[1], ranges[1], 1.55f);
-                points[vertex * 3 + 2] = centered(sx, min[0], ranges[0], 3.9f);
+                // в исходном OBJ капот смотрит в -X, а машина в игре — в +Z
+                points[vertex * 3 + 2] = -centered(sx, min[0], ranges[0], 3.9f);
             } else {
                 points[vertex * 3] = centered(sz, min[2], ranges[2], 0.22f);
                 points[vertex * 3 + 1] = centered(sy, min[1], ranges[1], 0.31f);
@@ -375,9 +467,11 @@ final class MeshModel {
                         for (int vertex = 0; vertex < 3; vertex++) {
                             int index = indices == null ? i + vertex : indices.unsigned(i + vertex);
                             float[] point = transformNode(positions.vec3(index), node);
-                            points[vertex * 3] = centered(point[1], min[1], max[1] - min[1], 1.82f);
-                            points[vertex * 3 + 1] = 0.12f + scaled(point[2], min[2], max[2] - min[2], 1.58f);
-                            points[vertex * 3 + 2] = centered(point[0], min[0], max[0] - min[0], 4.1f);
+                            // glTF после поворота узлов: X — длина, Y — вверх, Z — ширина
+                            points[vertex * 3] = centered(point[2], min[2], max[2] - min[2], 1.86f);
+                            points[vertex * 3 + 1] = 0.10f + scaled(point[1], min[1], max[1] - min[1], 1.62f);
+                            // перед Jeep в исходнике смотрит в -X — разворачиваем по Z
+                            points[vertex * 3 + 2] = -centered(point[0], min[0], max[0] - min[0], 4.1f);
                             if (textured) {
                                 float[] coord = texCoords.vec2(index);
                                 uv[vertex * 2] = coord[0];
@@ -611,9 +705,30 @@ final class MeshModel {
             u -= (float) Math.floor(u);
             v -= (float) Math.floor(v);
             if (flipV) v = 1f - v;
-            int x = Math.min(width - 1, (int) (u * width));
-            int y = Math.min(height - 1, (int) (v * height));
-            return pixels[y * width + x];
+            // билинейная фильтрация: меньше «шума» и ступенек на текстуре машины
+            float fx = u * width - 0.5f, fy = v * height - 0.5f;
+            int x0 = (int) Math.floor(fx), y0 = (int) Math.floor(fy);
+            float tx = fx - x0, ty = fy - y0;
+            int xa = wrap(x0, width), xb = wrap(x0 + 1, width);
+            int ya = wrap(y0, height), yb = wrap(y0 + 1, height);
+            int p00 = pixels[ya * width + xa], p10 = pixels[ya * width + xb];
+            int p01 = pixels[yb * width + xa], p11 = pixels[yb * width + xb];
+            int w00 = (int) ((1f - tx) * (1f - ty) * 256f);
+            int w10 = (int) (tx * (1f - ty) * 256f);
+            int w01 = (int) ((1f - tx) * ty * 256f);
+            int w11 = 256 - w00 - w10 - w01;
+            int r = (((p00 >> 16) & 255) * w00 + ((p10 >> 16) & 255) * w10
+                    + ((p01 >> 16) & 255) * w01 + ((p11 >> 16) & 255) * w11) >> 8;
+            int g = (((p00 >> 8) & 255) * w00 + ((p10 >> 8) & 255) * w10
+                    + ((p01 >> 8) & 255) * w01 + ((p11 >> 8) & 255) * w11) >> 8;
+            int b = ((p00 & 255) * w00 + (p10 & 255) * w10
+                    + (p01 & 255) * w01 + (p11 & 255) * w11) >> 8;
+            return (r << 16) | (g << 8) | b;
+        }
+
+        private static int wrap(int value, int size) {
+            int r = value % size;
+            return r < 0 ? r + size : r;
         }
     }
 
